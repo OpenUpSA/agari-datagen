@@ -269,18 +269,24 @@ def generate_dummy_data(schema, num_rows, fasta_list, spread_evenly=False, count
         
         if country_provinces_map:
             row_context['country_provinces_map'] = country_provinces_map
-        
+
+        # Pick the (filename, header) pair once per row so both columns stay
+        # consistent whichever order the schema lists them in.
+        fasta_pair = None
+        if fasta_list and ('fasta_file_name' in properties or 'fasta_header_name' in properties):
+            fasta_pair = fasta_list[fasta_index % len(fasta_list)]
+            fasta_index += 1  # Move to next pair for next row
+
         # First pass: generate country and other non-dependent fields
         for prop_name, prop_details in properties.items():
             if prop_name == 'fasta_file_name':
-                if fasta_list:
-                    row[prop_name] = fasta_list[fasta_index % len(fasta_list)][0]
+                if fasta_pair:
+                    row[prop_name] = fasta_pair[0]
                 else:
                     row[prop_name] = generate_random_string()
             elif prop_name == 'fasta_header_name':
-                if fasta_list:
-                    row[prop_name] = fasta_list[fasta_index % len(fasta_list)][1]
-                    fasta_index += 1  # Move to next for next row
+                if fasta_pair:
+                    row[prop_name] = fasta_pair[1]
                 else:
                     row[prop_name] = generate_random_string()
             elif prop_name in ['geo_loc_name_state_province_territory', 
