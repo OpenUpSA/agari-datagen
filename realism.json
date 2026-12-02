@@ -1,0 +1,249 @@
+{
+  "$comment": "Shared realism rules for agari-datagen. Read by generate_dummy_tsv.py (CLI), app.js (web) and lint_tsv.py (checker). Rules only apply to fields the active schema defines; preferred enum values are validated against the schema at runtime and fall back to a valid pick when absent (same contract as agari-platform seed_uat_data.py `put()`). See README section 'Realism rules'.",
+  "version": 1,
+
+  "cluster": {
+    "$comment": "Epi clustering: rows are assigned to outbreak clusters (or left sporadic). Cluster members share case/outbreak ids, one geo hotspot, a 7-21 day collection window, a host profile, collector, specimen source and a lineage/typing subset.",
+    "share": 0.6,
+    "sizeMin": 8,
+    "sizeMax": 25,
+    "windowDays": [7, 21],
+    "collectionOffsetsDays": [5, 20, 40, 55, 75, 90, 110, 125, 145, 160, 180, 215, 250, 285, 320, 355],
+    "hotspotPairsMax": 6,
+    "outbreakPurposeShare": 0.7
+  },
+
+  "hotspots": [
+    { "country": "South Africa", "weight": 12, "provinces": ["Western Cape", "Gauteng", "KwaZulu-Natal"] },
+    { "country": "Kenya", "weight": 10, "provinces": ["Nairobi", "Mombasa"] },
+    { "country": "Nigeria", "weight": 10, "provinces": ["Lagos", "Kwara"] },
+    { "country": "Ghana", "weight": 8, "provinces": ["Greater Accra"] },
+    { "country": "Uganda", "weight": 7, "provinces": ["Kampala", "Wakiso"] },
+    { "country": "Tanzania", "weight": 7, "provinces": ["Dar es Salaam", "Mwanza", "Arusha"] },
+    { "country": "Ethiopia", "weight": 6, "provinces": ["Addis Abeba", "Oromia", "Amhara"] },
+    { "country": "Senegal", "weight": 5, "provinces": ["Dakar"] },
+    { "country": "Zambia", "weight": 5, "provinces": ["Lusaka"] },
+    { "country": "Zimbabwe", "weight": 4, "provinces": ["Harare"] },
+    { "country": "Mozambique", "weight": 4, "provinces": ["Maputo"] },
+    { "country": "Cameroon", "weight": 4, "provinces": ["Littoral", "Centre"] }
+  ],
+
+  "dateRules": {
+    "$comment": "One anchor date per row/cluster (sample_collection_date). All other dates are derived with day-offset ranges: before = anchor - N days, after = anchor + N days (clamped to today so nothing lands in the future).",
+    "anchor": "sample_collection_date",
+    "before": {
+      "symptom_onset_date": [1, 21],
+      "most_recent_departure_date": [7, 90],
+      "date_of_last_vaccine_dose": [14, 3650]
+    },
+    "after": {
+      "sample_receive_date": [0, 5],
+      "sample_received_date": [0, 5],
+      "biospecimen_processing_date": [1, 10],
+      "sequencing_date": [3, 45]
+    }
+  },
+
+  "fieldPairs": {
+    "$comment": "child -> parent: the child is filled only when the parent equals fieldPairOtherValue, otherwise blank.",
+    "other_biospecimen": "biospecimen",
+    "other_anatomical_material": "anatomical_material",
+    "other_anatomical_part": "anatomical_part",
+    "other_body_product": "body_product",
+    "other_environmental_material": "environmental_material",
+    "other_organism": "organism",
+    "other_host_scientific_name": "host_scientific_name",
+    "other_host_sex": "host_sex",
+    "other_host_gender": "host_gender",
+    "other_host_disease": "host_disease",
+    "other_phenotype": "phenotype",
+    "other_drug_resistance_type": "drug_resistance_type",
+    "other_diagnostic_resistance_type": "diagnostic_resistance_type",
+    "other_sample_collected_by": "sample_collected_by",
+    "other_diagnostic_procedure_of_malaria": "diagnostic_procedure_of_malaria",
+    "other_detection_of_parasite_procedure": "detection_of_parasite_procedure",
+    "other_second_host_scientific_name": "second_host_scientific_name"
+  },
+  "fieldPairOtherValue": "Other",
+  "fieldPairOtherText": "Other {parent}",
+
+  "ageRules": [
+    { "age": "host_age", "unit": "host_age_unit", "bin": "host_age_bin" },
+    { "age": "subject_age_at_the_time_of_specimen_collection", "unit": "subject_age_unit", "bin": null },
+    { "age": "second_host_age", "unit": "second_host_age_unit", "bin": "second_host_age_bin" }
+  ],
+  "ageRuleNotes": "Pick ageYears from a triangular(0, 90, 25) distribution capped at 120 (schema max). Age 0 -> value in months (0-11) with a Month(s) unit; otherwise value in years with a Year(s) unit. The bin is derived from ageYears: '0 - 9' .. '90 - 99', '100+'. Unit/bin labels are matched case-insensitively against the schema enum; missing-sentinel labels (Missing, Not Collected, ...) are never chosen when a numeric age is present.",
+
+  "vaccination": {
+    "$comment": "status <-> doses <-> last-dose date must agree. dateOffsetDays = days before the collection anchor.",
+    "status": "vaccination_status",
+    "doses": "number_of_vaccine_doses_received",
+    "date": "date_of_last_vaccine_dose",
+    "byStatus": {
+      "Fully Vaccinated": { "share": 0.3, "doses": [2, 3], "dateOffsetDays": [30, 900] },
+      "Partially Vaccinated": { "share": 0.1, "doses": [1], "dateOffsetDays": [30, 900] },
+      "Not Vaccinated": { "share": 0.5, "doses": [0], "date": null }
+    },
+    "missingShare": 0.1,
+    "missingValues": ["Missing", "Not Collected", "Not Provided", "Not Applicable", "Restricted Access"]
+  },
+
+  "health": {
+    "$comment": "host_health_state drives symptom_onset_date and the disease outcome fields.",
+    "state": "host_health_state",
+    "onset": "symptom_onset_date",
+    "outcomes": ["host_disease_outcome", "subject_disease_outcome"],
+    "byState": {
+      "Symptomatic": { "share": 0.5, "onset": [1, 14], "outcome": ["Recovered", "Deteriorating", "Referred", "Lost to Follow-up"] },
+      "Asymptomatic": { "share": 0.2, "onset": null, "outcome": ["Recovered", "Not Collected", "Missing"] },
+      "Healthy": { "share": 0.2, "onset": null, "outcome": ["Recovered"] },
+      "Deceased": { "share": 0.05, "onset": [1, 28], "outcome": ["Deceased"] }
+    },
+    "missingShare": 0.05,
+    "missingValues": ["Missing", "Not Collected", "Not Provided", "Not Applicable", "Restricted Access"],
+    "fallbackOnset": [1, 14]
+  },
+
+  "geo": {
+    "$comment": "Each country/province group is independent: a group's province is always filtered by ITS OWN country (fixes the old single-rowContext.country bug). Secondary countries default to the main country with secondarySameCountryShare probability.",
+    "groups": [
+      { "country": "geo_loc_name_country", "province": "geo_loc_name_state_province_territory" },
+      { "country": "host_residence_geo_loc_name_country", "province": "host_residence_geo_loc_name_state_province_territory" },
+      { "country": "location_of_exposure_geo_loc_name_country", "province": "location_of_exposure_geo_loc_name_state_province_territory" }
+    ],
+    "city": "geo_loc_name_city",
+    "collector": "sample_collected_by",
+    "secondarySameCountryShare": 0.8,
+    "collectorMustMatchCountry": true
+  },
+
+  "travelRules": {
+    "$comment": "A minority of rows are travel-associated: travel_history signals travel, the destination country differs from home and departure is before collection. Non-travellers leave the destination blank when the schema allows it, else home country.",
+    "share": 0.15,
+    "historyField": "travel_history",
+    "historyTravelValues": ["Yes", "Yes, within the last 12 months", "Travel"],
+    "destinationField": "destination_of_most_recent_travel_country",
+    "departureField": "most_recent_departure_date",
+    "departureOffsetDays": [7, 90]
+  },
+
+  "pathogens": {
+    "$comment": "Per-schema preferences. Every value is checked against the schema enum at runtime; absent fields are skipped (cholera has no organism/host_disease). `typing` values fill free-string typing fields so cluster members share a type.",
+    "cholera": {
+      "specimenSource": "Human Clinical Specimen",
+      "biospecimen": "Stool",
+      "lineageField": "lineage_name",
+      "lineages": ["O1 El Tor", "O1 Classical", "O139"],
+      "typing": {
+        "sequence_type": ["ST-141", "ST-37", "ST-614"],
+        "serogroup": ["O1", "O139"],
+        "serotype": ["O1 Ogawa", "O1 Inaba", "O139"],
+        "biotype": ["El Tor", "Classical"]
+      },
+      "purposeOfSampling": ["Cluster/Outbreak Investigation", "Surveillance", "Diagnostic testing"]
+    },
+    "ecoli": {
+      "organism": "Escherichia coli",
+      "hostDisease": ["Diarrhea", "Bloody Diarrhea", "Gastroenteritis"],
+      "hostScientificName": "Homo Sapiens",
+      "specimenSource": "Human Clinical",
+      "biospecimen": "Feces/Stool",
+      "lineageField": "lineage_name",
+      "lineages": ["B2", "B1", "A"],
+      "typing": {
+        "O_type": ["O157", "O26", "O103"],
+        "serotype": ["O157:H7", "O26:H11", "O103:H2"],
+        "sequence_type": ["ST131", "ST11", "ST10"]
+      },
+      "purposeOfSampling": ["Non-Targeted: Surveillance", "Cluster/Outbreak Investigation", "Diagnostic testing"]
+    },
+    "klebsiella": {
+      "hostDisease": ["Pneumonia", "Sepsis", "Urinary Tract Infection", "Bacteremia"],
+      "hostScientificName": "Homo Sapiens",
+      "specimenSource": "Human Clinical",
+      "biospecimen": "Blood",
+      "typing": {
+        "K_type": ["K1", "K2", "K57"],
+        "O_type": ["O1", "O2", "O3"],
+        "sequence_type": ["ST15", "ST147", "ST23"]
+      },
+      "purposeOfSampling": ["Targeted: Cluster/Outbreak Investigation", "Surveillance", "Diagnostic testing"]
+    },
+    "malariaHuman": {
+      "organism": "Plasmodium Falciparum",
+      "hostDisease": ["Malaria", "Plasmodium Falciparum Malaria"],
+      "hostScientificName": "Homo Sapiens",
+      "specimenSource": "Human Clinical Specimen",
+      "biospecimen": "Blood",
+      "lineageField": "lineage_clade_name",
+      "lineages": ["3D7", "HB3", "Dd2"],
+      "typing": {
+        "genotype": ["3D7", "HB3", "Dd2"],
+        "drug_resistance_type": ["Pfkelch13", "Pfcrt", "Pfmdr1"]
+      },
+      "purposeOfSampling": ["Cluster/Outbreak Investigation", "Surveillance", "Research"],
+      "sequencingInstrument": "Illumina"
+    },
+    "malariaVector": {
+      "organism": "Plasmodium Falciparum",
+      "hostScientificName": "Anopheles Gambiae",
+      "secondHostScientificName": "Anopheles Gambiae",
+      "lineageField": "lineage_clade_name",
+      "lineages": ["Gambiae", "Arabiensis", "Coluzzii"],
+      "typing": {
+        "genotype": ["Gambiae", "Arabiensis", "Coluzzii"]
+      },
+      "purposeOfSampling": ["Cluster/Outbreak Investigation", "Surveillance", "Research"],
+      "sequencingInstrument": "Illumina"
+    },
+    "mpox": {
+      "organism": "Mpox virus",
+      "hostDisease": ["Mpox"],
+      "hostScientificName": "Homo Sapiens",
+      "specimenSource": "Human Clinical Specimen",
+      "lineageField": "lineage_clade_name",
+      "lineages": ["Clade I", "Clade II", "Clade IIb"],
+      "purposeOfSampling": ["Surveillance", "Cluster/Outbreak investigation", "Diagnostic testing"]
+    },
+    "sarscov": {
+      "organism": "Severe Acute Respiratory Syndrome Coronavirus 2",
+      "hostDisease": ["COVID-19"],
+      "hostScientificName": "Homo Sapiens",
+      "lineageField": "lineage_clade_name",
+      "lineages": ["BA.2", "BA.5", "XBB.1.5"],
+      "purposeOfSampling": ["Surveillance", "Cluster/Outbreak Investigation", "Diagnostic testing"]
+    }
+  },
+
+  "textPatterns": {
+    "$comment": "Templates for free-text fields (tokens: {stem} schema stem, {n}/{nn}/{nnnn} zero-padded random int, {isolate_id} row isolate id, {label} humanised field name). case_id/outbreak_id/host_subject_id values are assigned per cluster by the planner, these templates are the fallback for sporadic rows. Replaces uniqueNamesGenerator / random 20-char strings everywhere.",
+    "byField": {
+      "study_id": "STUDY-{stem}-{nn}",
+      "study_site_id": "SITE-{nnn}",
+      "isolate_id": "{stem}-{nnnn}",
+      "case_id": "CASE-{stem}-{nnnn}",
+      "case_identifier": "CASE-{stem}-{nnnn}",
+      "outbreak_id": "OB-{stem}-{nnnn}",
+      "host_subject_id": "SUBJ-{nnnn}",
+      "second_host_subject_id": "SUBJ-{nnnn}",
+      "specimen_collector_sample_id": "COL-{isolate_id}",
+      "biosample_accession": "SAMN{nnnnnnnn}",
+      "sra_accession": "SRR{nnnnnnnn}",
+      "sequence_read_accession": "SRR{nnnnnnnn}",
+      "assembly_accession": "GCA_{nnnnnnnnn}.{n}",
+      "culture_collection": "DSM{nnnn}",
+      "geo_loc_name_city": "@city"
+    },
+    "bySuffix": [
+      { "suffix": "_accession", "pattern": "ACC{nnnnnnnn}" },
+      { "suffix": "_id", "pattern": "ID-{stem}-{nnnn}" }
+    ],
+    "default": "{label} {nnn}"
+  },
+
+  "freeTextSanity": {
+    "$comment": "Lint only: flag non-enum string values that look like generator noise (kebab-case adjective-colour-animal triples, long unbroken random alnum) in fields outside the ID allowlist.",
+    "bannedPatterns": ["^[a-z]+(-[a-z]+){2}$", "^[A-Za-z0-9]{18,}$"],
+    "allowIfContains": ["SAMN", "SRR", "ERR", "DRR", "GCA", "GCF", "PRJNA", "PRJEB", "{", " "]
+  }
+}
