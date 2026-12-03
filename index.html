@@ -39,6 +39,17 @@
         .error-types { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; margin-top: 10px; }
         .error-type-item { display: flex; align-items: center; gap: 8px; font-size: 13px; }
         .error-type-item input[type="checkbox"] { width: 16px; height: 16px; }
+        /* Field constraints builder */
+        .constraint-rows { display: grid; gap: 8px; margin-bottom: 12px; }
+        .constraint-row { display: grid; grid-template-columns: minmax(0, 1.4fr) 76px minmax(0, 1.3fr) 42px; gap: 8px; align-items: center; }
+        .constraint-row select, .constraint-row input { padding: 10px; }
+        .constraint-empty { font-size: 13px; color: #888; font-style: italic; margin-bottom: 10px; }
+        .btn-secondary { width: auto; display: inline-block; padding: 10px 18px; background: white; color: #2c3e50; border: 2px solid #2c3e50; font-size: 14px; }
+        .btn-secondary:hover { background: #2c3e50; color: white; transform: none; box-shadow: none; }
+        .c-remove { width: 42px; height: 40px; padding: 0; background: white; color: #c0392b; border: 2px solid #e0e0e0; border-radius: 6px; font-size: 18px; line-height: 1; cursor: pointer; }
+        .c-remove:hover { background: #fdeaea; border-color: #c0392b; transform: none; box-shadow: none; }
+        .c-value, .c-value > * { width: 100%; }
+        @media (max-width: 768px) { .constraint-row { grid-template-columns: 1fr; } .c-remove { width: 100%; height: 36px; } }
     </style>
 </head>
 <body>
@@ -81,13 +92,11 @@
                 </div>
                 <div class="section-title">Field Constraints (Optional)</div>
                 <div class="form-group">
-                    <label for="fieldConstraints">Field Value Constraints</label>
-                    <textarea id="fieldConstraints" placeholder="Example:
-country_name = South Africa
-age < 50
-anatomical_part = Heart
-organism = Mpox virus"></textarea>
-                    <div class="hint">Limit field values. Format: field_name = value OR field_name &lt; number OR field_name &gt; number (one per line)</div>
+                    <label>Field Value Constraints</label>
+                    <div id="constraintRows" class="constraint-rows"></div>
+                    <div id="constraintEmpty" class="constraint-empty">No constraints — every field will be generated randomly.</div>
+                    <button type="button" id="addConstraintBtn" class="btn-secondary">+ Add constraint</button>
+                    <div class="hint">Pick a field from the selected schema, then pin its value: a dropdown for list fields, a number with &lt; / &gt; operators for numeric fields, a date picker for dates. Repeat a field with = to pick randomly among several values. Constraints combine with AND.</div>
                 </div>
                 <div class="section-title">FASTA Configuration (Optional)</div>
                 <div class="form-group">
