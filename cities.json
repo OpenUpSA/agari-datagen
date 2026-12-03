@@ -1,0 +1,17 @@
+{
+  "$comment": "Curated city lists per country for geo_loc_name_city, used by the cluster planner (hotspot rows pick a city from their country). Keys must match realism.json hotspot countries and the schema country enum. A schema enum check at runtime falls back to any listed city / blank when the field is an enum that does not match.",
+  "cities": {
+    "South Africa": ["Cape Town", "Johannesburg", "Durban", "Pretoria", "Gqeberha", "Bloemfontein", "East London", "Polokwane", "Mbombela", "Kimberley"],
+    "Kenya": ["Nairobi", "Mombasa", "Kisumu", "Nakuru", "Eldoret", "Thika", "Malindi", "Meru", "Nyeri", "Machakos"],
+    "Nigeria": ["Lagos", "Abuja", "Kano", "Ibadan", "Port Harcourt", "Benin City", "Kaduna", "Enugu", "Jos", "Abakaliki"],
+    "Ghana": ["Accra", "Kumasi", "Tamale", "Takoradi", "Cape Coast", "Ho", "Bolgatanga", "Sunyani", "Techiman", "Akim Oda"],
+    "Uganda": ["Kampala", "Gulu", "Mbarara", "Jinja", "Entebbe", "Masaka", "Fort Portal", "Soroti", "Lira", "Mbale"],
+    "Tanzania": ["Dar es Salaam", "Dodoma", "Mwanza", "Arusha", "Zanzibar City", "Mbeya", "Morogoro", "Tanga", "Kigoma", "Tabora"],
+    "Ethiopia": ["Addis Abeba", "Dire Dawa", "Mekelle", "Gondar", "Hawassa", "Adama", "Bahir Dar", "Jimma", "Dessie", "Harar"],
+    "Senegal": ["Dakar", "Thies", "Saint-Louis", "Touba", "Kaolack", "Ziguinchor", "Mbour", "Louga", "Tambacounda", "Matam"],
+    "Zambia": ["Lusaka", "Ndola", "Kitwe", "Kabwe", "Livingstone", "Mufulira", "Chingola", "Kasama", "Mansa", "Chipata"],
+    "Zimbabwe": ["Harare", "Bulawayo", "Chitungwiza", "Mutare", "Gweru", "Epworth", "Kwekwe", "Masvingo", "Victoria Falls", "Chinhoyi"],
+    "Mozambique": ["Maputo", "Matola", "Beira", "Nampula", "Chimoio", "Nacala", "Quelimane", "Tete", "Pemba", "Inhambane"],
+    "Cameroon": ["Yaounde", "Douala", "Bafoussam", "Bamenda", "Garoua", "Maroua", "Kribi", "Limbe", "Buea", "Bertoua"]
+  }
+}

@@ -9,7 +9,7 @@ Generate dummy TSV data with randomized FASTA files based on JSON schema.
 - Randomize FASTA file names and headers
 - Add field constraints to limit values
 - Optionally inject validation errors for testing
-- Use unique-names-generator for readable random names
+- Use unique-names-generator only for injected error values (data fields use realism.json patterns)
 - **Hierarchical validation**: Ensures provinces/states are children of their respective countries
 
 ## Local Development
@@ -50,7 +50,51 @@ The configuration is in `netlify.toml`.
 - `.netlify/functions/api.js` - Netlify serverless function
 - `schemas/` - JSON schema files
 - `fastas/` - FASTA files for randomization
+- `realism.json` - Shared realism rules (date chains, field pairs, clusters, hotspots, pathogen preferences)
+- `cities.json` - City lists per hotspot country for `geo_loc_name_city`
+- `lint_tsv.py` - Schema + semantic linter for generated TSVs
+- `test_realism.py` - Realism regression tests
 - `africa_hierarchical_enriched.json` - Hierarchical geographic data for country-province validation
+
+## Realism rules, clustering & linting
+
+Both generators (the CLI `generate_dummy_tsv.py` and the browser `app.js`) run
+the same cluster-aware engine, driven by two shared data files:
+
+- **`realism.json`** - date chains around the collection anchor, `other_*`
+  field coupling, age/unit/bin derivation, vaccination and health-state rules,
+  travel rules, weighted geo hotspots, cluster parameters and per-pathogen
+  enum preferences (organism, lineage pools, typing fields, collectors).
+- **`cities.json`** - curated city lists per hotspot country.
+
+Generated rows cluster the way outbreak data does:
+
+- **Epi clusters** - ~60% of rows belong to outbreak clusters (size 8-25)
+  sharing `case_id`/`outbreak_id`, a host profile, collector and a
+  lineage/typing subset; `purpose_of_sampling` prefers the outbreak value.
+- **Geographic hotspots** - rows concentrate in a handful of weighted
+  country/province pairs (so map bubbles cluster), with matching cities and
+  country-tagged collectors.
+- **Temporal clusters** - each cluster's collection dates fall in a 7-21 day
+  window spread across the last 12 months; every other date derives from that
+  anchor (onset <= collection <= receive <= sequencing, nothing in the future).
+- **Lineage/typing groups** - cluster members share lineage/serotype/ST values.
+
+Verify any generated TSV with the linter - JSON-schema validation that mirrors
+the platform's `tsv_to_json` coercion, plus the semantic rules above:
+
+```bash
+python3 lint_tsv.py --schema schemas/ecoli.json --tsv generated_data.tsv
+# exit 0 = clean; for error-injection runs add --skip-errors
+```
+
+Regression tests: `python3 test_realism.py` - all seven schemas must lint
+clean, plus cluster/hotspot/date-window assertions, `--seed` reproducibility
+and a no-random-free-text check.
+
+Notes: the browser generator is non-deterministic by design; web UI field
+constraints still override generated values (coherence rules then no longer
+apply to those fields - run the linter to see).
 
 ## Hierarchical Geographic Validation
 
@@ -73,3 +117,5 @@ The original Python tool is still available:
 ```bash
 python generate_dummy_tsv.py mpox.json 50 mpox.zip --spread 10 --tsv-name mpox.tsv
 ```
+
+Add `--seed N` for reproducible output (same seed -> identical TSV).
