@@ -65,7 +65,7 @@
     "other_second_host_scientific_name": "second_host_scientific_name"
   },
   "fieldPairOtherValue": "Other",
-  "fieldPairOtherText": "Other {parent}",
+  "fieldPairOtherText": "Other {label}",
 
   "ageRules": [
     { "age": "host_age", "unit": "host_age_unit", "bin": "host_age_bin" },
@@ -97,7 +97,7 @@
       "Symptomatic": { "share": 0.5, "onset": [1, 14], "outcome": ["Recovered", "Deteriorating", "Referred", "Lost to Follow-up"] },
       "Asymptomatic": { "share": 0.2, "onset": null, "outcome": ["Recovered", "Not Collected", "Missing"] },
       "Healthy": { "share": 0.2, "onset": null, "outcome": ["Recovered"] },
-      "Deceased": { "share": 0.05, "onset": [1, 28], "outcome": ["Deceased"] }
+      "Deceased": { "share": 0.05, "onset": [1, 21], "outcome": ["Deceased"] }
     },
     "missingShare": 0.05,
     "missingValues": ["Missing", "Not Collected", "Not Provided", "Not Applicable", "Restricted Access"],

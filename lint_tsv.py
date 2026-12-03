@@ -363,8 +363,11 @@ def check_dates(rows, schema, realism, skipped):
                     ok = anchor - timedelta(days=hi) <= d <= anchor - timedelta(days=lo)
                     expect = f"within {lo}-{hi} days BEFORE {anchor_field}"
                 else:
-                    latest = min(anchor + timedelta(days=hi), today)
-                    ok = anchor + timedelta(days=lo) <= d <= latest
+                    upper = min(anchor + timedelta(days=hi), today)
+                    lower = anchor + timedelta(days=lo)
+                    if lower > upper:
+                        lower = upper  # anchor near today: after-dates clamp to today
+                    ok = lower <= d <= upper
                     expect = f"within {lo}-{hi} days AFTER {anchor_field} (<= {today})"
                 if not ok:
                     yield i, field, f"{d} violates {expect}"
@@ -478,13 +481,16 @@ def check_vaccination(rows, schema, realism, skipped):
         if spec is None:
             # status outside the rules (schema-specific wording) — no opinion
             continue
-        if spec.get("date") is None and last is not None:
+        # only an explicit "date": null (Not Vaccinated) forbids a dose date;
+        # statuses that carry dateOffsetDays have no "date" key at all
+        no_date = "date" in spec and spec["date"] is None
+        if no_date and last is not None:
             yield i, date_f, f"status {status!r} but last-dose date {last} present"
         if isinstance(doses, (int, float)) and not isinstance(doses, bool):
             want = spec.get("doses")
             if want and not (want[0] <= doses <= want[-1]):
                 yield i, doses_f, f"status {status!r} implies doses {want}, got {doses}"
-            if doses > 0 and spec.get("date") is None:
+            if doses > 0 and no_date:
                 yield i, doses_f, f"status {status!r} implies 0 doses, got {doses}"
         if last and anchor and last > anchor:
             yield i, date_f, f"last dose {last} after collection {anchor}"
@@ -522,14 +528,13 @@ def check_health(rows, schema, realism, skipped):
 
 
 def _province_matches(province: str, candidates: set[str]) -> bool:
+    """Exact membership, or the enum value extending a hierarchy name
+    ('Adrar DZA' -> 'Adrar'). One direction only — the reverse made
+    'Kita' (Mali) match Uganda's 'Kitgum'."""
     if province in candidates:
         return True
     p = norm(province)
-    for c in candidates:
-        n = norm(c)
-        if p.startswith(n) or n.startswith(p):
-            return True
-    return False
+    return any(p.startswith(norm(c)) for c in candidates)
 
 
 def check_geo(rows, schema, realism, skipped, hierarchy, cities):
@@ -603,7 +608,7 @@ def check_travel(rows, schema, realism, skipped):
             continue
         travels = str(dest).strip() != str(home).strip()
         if history_f in props and present(history) and not is_sentinel(history):
-            wants = norm(str(history)) not in no_values
+            wants = not norm(str(history)).startswith("no")
             if wants and not travels:
                 yield i, dest_f, f"travel_history={history!r} but destination == home country"
             if not wants and travels:
