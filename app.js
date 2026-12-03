@@ -75,34 +75,6 @@ function generateDNASequence(length) {
     return sequence;
 }
 
-function parseConstraints(constraintsText) {
-    const constraints = {};
-    const lines = constraintsText.split('\n').filter(line => line.trim());
-    for (const line of lines) {
-        const equalMatch = line.match(/^\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*(.+)\s*$/);
-        const lessThanMatch = line.match(/^\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*<\s*(\d+)\s*$/);
-        const greaterThanMatch = line.match(/^\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*>\s*(\d+)\s*$/);
-        if (equalMatch) {
-            const [, field, value] = equalMatch;
-            const trimmedValue = value.trim();
-            // Check if it's a comma-separated list (for arrays)
-            if (trimmedValue.includes(',')) {
-                const values = trimmedValue.split(',').map(v => v.trim());
-                constraints[field.trim()] = { type: 'equals', value: values };
-            } else {
-                constraints[field.trim()] = { type: 'equals', value: trimmedValue };
-            }
-        } else if (lessThanMatch) {
-            const [, field, value] = lessThanMatch;
-            constraints[field.trim()] = { type: 'lessThan', value: parseInt(value) };
-        } else if (greaterThanMatch) {
-            const [, field, value] = greaterThanMatch;
-            constraints[field.trim()] = { type: 'greaterThan', value: parseInt(value) };
-        }
-    }
-    return constraints;
-}
-
 function applyConstraint(constraint, propDetails) {
     if (constraint.type === 'equals') {
         // If constraint.value is an array, randomly select one value
@@ -1053,6 +1025,197 @@ function log(message, type = 'info') {
     logDiv.scrollTop = logDiv.scrollHeight;
 }
 
+// --- Visual field-constraints builder -------------------------------------
+// Replaces the old free-text textarea: rows of [field][operator][value]
+// dropdowns populated from the selected schema. Same constraints object shape
+// the generator has always consumed ({field: {type, value}}).
+let schemaProperties = {};
+let schemaRequired = [];
+let schemaLoadToken = 0;
+
+function escapeHtml(value) {
+    return String(value).replace(/[&<>"']/g, c => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    }[c]));
+}
+
+function fillConstraintFieldOptions(select) {
+    const fields = Object.keys(schemaProperties);
+    if (fields.length === 0) {
+        select.innerHTML = '<option value="">Select a schema first…</option>';
+        select.disabled = true;
+        return;
+    }
+    select.disabled = false;
+    select.innerHTML = fields.map(field => {
+        const name = schemaProperties[field].name;
+        const required = schemaRequired.includes(field) ? ' *' : '';
+        const label = (name ? `${name} — ${field}` : field) + required;
+        return `<option value="${escapeHtml(field)}">${escapeHtml(label)}</option>`;
+    }).join('');
+}
+
+function constraintFieldKind(field, prop) {
+    if (!prop) return 'text';
+    const enumVals = schemaEnum(prop);
+    if (enumVals && enumVals.length > 0) return 'enum';
+    if (isDateProp(field, prop)) return 'date';
+    const solid = (prop.oneOf || []).find(b => !(b.type === 'string' && b.maxLength === 0)) || prop;
+    if (solid.type === 'number' || solid.type === 'integer' ||
+        prop.type === 'number' || prop.type === 'integer') return 'number';
+    return 'text';
+}
+
+function syncConstraintRow(row) {
+    // Rebuild the operator + value controls for the row's selected field,
+    // preserving the previous value when it still makes sense.
+    const fieldSel = row.querySelector('.c-field');
+    const opSel = row.querySelector('.c-op');
+    const valueHost = row.querySelector('.c-value');
+    const prop = schemaProperties[fieldSel.value];
+    const previousValue = (valueHost.querySelector('.c-value-input') || {}).value || '';
+
+    if (!prop) {
+        opSel.innerHTML = '<option>=</option>';
+        opSel.disabled = true;
+        valueHost.innerHTML = '';
+        return;
+    }
+
+    const kind = constraintFieldKind(fieldSel.value, prop);
+    const ops = kind === 'number' ? ['=', '<', '>'] : ['='];
+    const previousOp = opSel.value;
+    opSel.innerHTML = ops.map(o =>
+        `<option value="${o}">${o === '<' ? '&lt;' : o === '>' ? '&gt;' : '='}</option>`).join('');
+    opSel.disabled = ops.length === 1;
+    if (ops.includes(previousOp)) opSel.value = previousOp;
+
+    let input;
+    if (kind === 'enum') {
+        input = document.createElement('select');
+        input.innerHTML = schemaEnum(prop).map(v =>
+            `<option value="${escapeHtml(String(v))}">${escapeHtml(String(v))}</option>`).join('');
+        if (previousValue && [...input.options].some(o => o.value === previousValue)) {
+            input.value = previousValue;
+        }
+    } else if (kind === 'number') {
+        input = document.createElement('input');
+        input.type = 'number';
+        // limits may sit on a oneOf branch rather than the property itself
+        const solid = (prop.oneOf || []).find(b => !(b.type === 'string' && b.maxLength === 0)) || prop;
+        if (solid.minimum !== undefined) input.min = solid.minimum;
+        if (solid.maximum !== undefined) input.max = solid.maximum;
+        input.placeholder = 'number';
+        input.value = previousValue;
+    } else if (kind === 'date') {
+        input = document.createElement('input');
+        input.type = 'date';
+        if (/^\d{4}-\d{2}-\d{2}$/.test(previousValue)) input.value = previousValue;
+    } else {
+        input = document.createElement('input');
+        input.type = 'text';
+        input.placeholder = 'value';
+        input.value = previousValue;
+    }
+    input.className = 'c-value-input';
+    valueHost.innerHTML = '';
+    valueHost.appendChild(input);
+}
+
+function refreshConstraintEmptyState() {
+    const host = document.getElementById('constraintRows');
+    document.getElementById('constraintEmpty').style.display =
+        host.children.length ? 'none' : '';
+}
+
+function addConstraintRow() {
+    const host = document.getElementById('constraintRows');
+    const row = document.createElement('div');
+    row.className = 'constraint-row';
+    row.innerHTML =
+        '<select class="c-field" aria-label="Field"></select>' +
+        '<select class="c-op" aria-label="Operator"><option>=</option></select>' +
+        '<div class="c-value"></div>' +
+        '<button type="button" class="c-remove" title="Remove constraint" ' +
+        'aria-label="Remove constraint">&times;</button>';
+    host.appendChild(row);
+    fillConstraintFieldOptions(row.querySelector('.c-field'));
+    syncConstraintRow(row);
+    row.querySelector('.c-field').addEventListener('change', () => syncConstraintRow(row));
+    row.querySelector('.c-remove').addEventListener('click', () => {
+        row.remove();
+        refreshConstraintEmptyState();
+    });
+    refreshConstraintEmptyState();
+}
+
+function updateConstraintRowsForSchema() {
+    document.querySelectorAll('#constraintRows .constraint-row').forEach(row => {
+        const fieldSel = row.querySelector('.c-field');
+        const previous = fieldSel.value;
+        fillConstraintFieldOptions(fieldSel);
+        if (previous && [...fieldSel.options].some(o => o.value === previous)) {
+            fieldSel.value = previous;
+        }
+        syncConstraintRow(row);
+    });
+}
+
+function readConstraintRows() {
+    // Same object shape parseConstraints() produced. Repeating a field with
+    // '=' collects an array (the generator picks one at random).
+    const constraints = {};
+    const equalsSeen = new Set();
+    document.querySelectorAll('#constraintRows .constraint-row').forEach(row => {
+        const field = row.querySelector('.c-field').value;
+        const op = row.querySelector('.c-op').value;
+        const input = row.querySelector('.c-value-input');
+        if (!field || !input || input.value === '' || input.value === undefined) return;
+        if (op === '=') {
+            const value = input.type === 'number' ? Number(input.value) : input.value;
+            if (equalsSeen.has(field)) {
+                const existing = constraints[field].value;
+                constraints[field] = {
+                    type: 'equals',
+                    value: Array.isArray(existing) ? [...existing, value] : [existing, value],
+                };
+            } else {
+                constraints[field] = { type: 'equals', value };
+                equalsSeen.add(field);
+            }
+        } else if (op === '<') {
+            constraints[field] = { type: 'lessThan', value: Number(input.value) };
+        } else if (op === '>') {
+            constraints[field] = { type: 'greaterThan', value: Number(input.value) };
+        }
+    });
+    return constraints;
+}
+
+async function loadSchemaForConstraints(schemaFile) {
+    const token = ++schemaLoadToken;
+    if (!schemaFile) {
+        schemaProperties = {};
+        schemaRequired = [];
+        updateConstraintRowsForSchema();
+        return;
+    }
+    try {
+        const response = await fetch(`/api/schema/${schemaFile}`);
+        const schema = await response.json();
+        if (token !== schemaLoadToken) return; // a newer selection won
+        schemaProperties = schema.properties || {};
+        schemaRequired = schema.required || [];
+        updateConstraintRowsForSchema();
+    } catch (error) {
+        console.error('Failed to load schema for constraints:', error);
+    }
+}
+
+document.getElementById('addConstraintBtn').addEventListener('click', addConstraintRow);
+document.getElementById('schemaFile').addEventListener('change',
+    e => loadSchemaForConstraints(e.target.value));
+
 document.getElementById('addErrors').addEventListener('change', function(e) {
     const errorOptions = document.getElementById('errorOptions');
     if (e.target.checked) errorOptions.classList.remove('hidden');
@@ -1126,11 +1289,10 @@ document.getElementById('generatorForm').addEventListener('submit', async functi
         const numRows = parseInt(document.getElementById('numRows').value);
         const fileCount = parseInt(document.getElementById('fileCount').value);
         const zipName = document.getElementById('zipName').value;
-        const constraintsText = document.getElementById('fieldConstraints').value;
         const addErrors = document.getElementById('addErrors').checked;
         const allowBlankFastaHeaders = document.getElementById('allowBlankFastaHeaders').checked;
         
-        const constraints = parseConstraints(constraintsText);
+        const constraints = readConstraintRows();
         if (Object.keys(constraints).length > 0) {
             log(`Applied constraints to ${Object.keys(constraints).length} field(s)`, 'info');
         }

@@ -38,7 +38,7 @@ The configuration is in `netlify.toml`.
 1. Select a JSON schema from the dropdown
 2. Enter a submission name (e.g., "MPOX", "COVID")
 3. Set the number of rows to generate
-4. Optionally add field constraints
+4. Optionally add field constraints — add rows of field / operator / value dropdowns (repeat a field with = to pick randomly among values)
 5. Optionally enable validation error injection
 6. Click "Generate & Download"
 
