@@ -38,7 +38,7 @@ The configuration is in `netlify.toml`.
 1. Select a JSON schema from the dropdown
 2. Enter a submission name (e.g., "MPOX", "COVID")
 3. Set the number of rows to generate
-4. Optionally add field constraints — add rows of field / operator / value dropdowns (repeat a field with = to pick randomly among values)
+4. Optionally add field constraints — pick a preset (outbreak, travel, single-country, recent, vaccination, pediatric) or add rows of field / operator / value dropdowns; dates support `= / ≤ / ≥ / between`, numbers `= / < / > / between` (repeat a field with = to pick randomly among values)
 5. Optionally enable validation error injection
 6. Click "Generate & Download"
 
@@ -92,9 +92,10 @@ Regression tests: `python3 test_realism.py` - all seven schemas must lint
 clean, plus cluster/hotspot/date-window assertions, `--seed` reproducibility
 and a no-random-free-text check.
 
-Notes: the browser generator is non-deterministic by design; web UI field
-constraints still override generated values (coherence rules then no longer
-apply to those fields - run the linter to see).
+Notes: the browser generator is non-deterministic by design. Constraints
+feed the planner for date, age, geography, health, vaccination and travel
+fields — so ranges and presets keep the output coherent (lint-clean); other
+fields are pinned at fill time.
 
 ## Hierarchical Geographic Validation
 

@@ -75,6 +75,11 @@ function generateDNASequence(length) {
     return sequence;
 }
 
+function randomDateBetween(a, b) {
+    const span = Math.round((b - a) / 86400000);
+    return fmtISODate(addDays(a, span > 0 ? randInt(0, span) : 0));
+}
+
 function applyConstraint(constraint, propDetails) {
     if (constraint.type === 'equals') {
         // If constraint.value is an array, randomly select one value
@@ -92,6 +97,31 @@ function applyConstraint(constraint, propDetails) {
         const min = Math.max(constraint.value + 1, propDetails.minimum || constraint.value + 1);
         const max = propDetails.maximum || constraint.value + 100;
         return Math.floor(Math.random() * (max - min + 1)) + min;
+    }
+    if (constraint.type === 'between') {
+        const lo = Math.min(constraint.from, constraint.to);
+        const hi = Math.max(constraint.from, constraint.to);
+        if (typeof constraint.from === 'number' && typeof constraint.to === 'number') {
+            const solid = (propDetails.oneOf || []).find(
+                b => !(b.type === 'string' && b.maxLength === 0)) || propDetails;
+            if (solid.type === 'integer') return randInt(Math.ceil(lo), Math.floor(hi));
+            return Math.round((lo + Math.random() * (hi - lo)) * 100) / 100;
+        }
+        const a = parseISODate(String(lo));
+        const b = parseISODate(String(hi));
+        if (a && b) return randomDateBetween(a, b);
+        return null;
+    }
+    if (constraint.type === 'onOrBefore' || constraint.type === 'onOrAfter') {
+        // fill-time fallback for date fields the planner does not own
+        const x = parseISODate(String(constraint.value));
+        if (!x) return null;
+        const todayD = parseISODate(todayStr());
+        if (constraint.type === 'onOrBefore') {
+            const windowStart = addDays(todayD, -365);
+            return x < windowStart ? null : randomDateBetween(windowStart, x);
+        }
+        return x > todayD ? null : randomDateBetween(x, todayD);
     }
     return null;
 }
@@ -407,10 +437,12 @@ function deriveDates(collection, props, dateCfg) {
     return out;
 }
 
-function planRows(numRows, schema, stem, hierarchyMap) {
+function planRows(numRows, schema, stem, hierarchyMap, constraints = {}) {
     // Assign every row a plan: cluster membership, geography, dates, host
     // profile, shared ids and enum preferences — a direct port of
     // generate_dummy_tsv.py::plan_rows (same realism.json rules).
+    // `constraints` (optional) feeds the planner for coherence-critical
+    // fields; everything else is applied at fill time.
     const props = (schema && schema.properties) || {};
     const required = (schema && schema.required) || [];
     const realism = realismRules || {};
@@ -426,6 +458,155 @@ function planRows(numRows, schema, stem, hierarchyMap) {
     const pathCfg = ((realism.pathogens || {})[stem]) || {};
     const patterns = realism.textPatterns || {};
     const today = todayStr();
+    const todayD = parseISODate(today);
+
+    // ---- constraint-aware planning: date ranges -------------------------
+    // Date constraints translate into an allowed range for the collection
+    // anchor: every other date derives from it, so the chain stays coherent
+    // (lint-clean) instead of being patched after the fact. A date field is
+    // F = anchor + s with s in [sLo, sHi] (before-rules shift back,
+    // after-rules forward), which inverts to an anchor range per operator.
+    const absorbed = new Set();
+    const anchorField = dateCfg.anchor || 'sample_collection_date';
+    const windowLo = addDays(todayD, -365);
+    const windowHi = todayD;
+    let anchorLo = windowLo;
+    let anchorHi = windowHi;
+    let dateConstrained = false;
+    const forcedDates = {}; // derived date fields pinned with '='
+
+    function sRange(field) {
+        if ((dateCfg.before || {})[field]) {
+            const [dlo, dhi] = dateCfg.before[field];
+            return [-dhi, -dlo];
+        }
+        if ((dateCfg.after || {})[field]) {
+            const [dlo, dhi] = dateCfg.after[field];
+            return [dlo, dhi];
+        }
+        return [0, 0]; // the anchor itself (or a field that defaults to it)
+    }
+    const tightenLo = d => { if (d > anchorLo) anchorLo = d; };
+    const tightenHi = d => { if (d < anchorHi) anchorHi = d; };
+    const dayOf = v => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)
+        ? parseISODate(v) : null);
+
+    for (const [field, con0] of Object.entries(constraints)) {
+        if (!(field in props) || !isDateProp(field, props[field])) continue;
+        absorbed.add(field);
+        const con = Array.isArray(con0.value)
+            ? { type: 'equals', value: choice(con0.value) } : con0;
+        const [sLo, sHi] = sRange(field);
+        if (con.type === 'equals') {
+            let x = dayOf(con.value);
+            if (!x) continue;
+            if (x > todayD) x = todayD; // nothing lands in the future
+            tightenLo(addDays(x, -sHi));
+            tightenHi(addDays(x, -sLo));
+            if (field !== anchorField) forcedDates[field] = fmtISODate(x);
+            dateConstrained = true;
+        } else if (con.type === 'onOrBefore') {
+            const x = dayOf(con.value);
+            if (x) { tightenHi(addDays(x, -sHi)); dateConstrained = true; }
+        } else if (con.type === 'onOrAfter') {
+            const x = dayOf(con.value);
+            if (x) { tightenLo(addDays(x, -sLo)); dateConstrained = true; }
+        } else if (con.type === 'between') {
+            let a = dayOf(con.from), b = dayOf(con.to);
+            if (!a || !b || a > b) continue;
+            if (b > todayD) b = todayD;
+            if (a > b) continue;
+            tightenLo(addDays(a, -sLo));
+            tightenHi(addDays(b, -sHi));
+            dateConstrained = true;
+        }
+    }
+    if (dateConstrained) {
+        // keep inside the realistic last-12-months window; drop constraints
+        // with no feasible range (better unconstrained than lint-failing)
+        if (anchorLo < windowLo) anchorLo = windowLo;
+        if (anchorHi > windowHi) anchorHi = windowHi;
+        if (anchorLo > anchorHi) {
+            console.warn('Date constraints have no feasible range - ignoring them');
+            anchorLo = windowLo;
+            anchorHi = windowHi;
+            dateConstrained = false;
+            for (const f of Object.keys(forcedDates)) delete forcedDates[f];
+        }
+    }
+
+    const conEq = f => {
+        const c = constraints[f];
+        if (!c || c.type !== 'equals') return null;
+        if (Array.isArray(c.value)) {
+            return c.value.length ? choice(c.value) : null;
+        }
+        return c.value;
+    };
+
+    // ---- age constraints -> profile.ageYears range -----------------------
+    // age value, unit and bin must agree, so numeric constraints shape the
+    // profile's ageYears and the age block derives the rest from it.
+    let ageLo = 0;
+    let ageHi = 120;
+    let ageConstrained = false;
+    let ageRangeOk = true;
+    function tightenAge(lo, hi) {
+        ageConstrained = true;
+        if (lo > ageLo) ageLo = lo;
+        if (hi < ageHi) ageHi = hi;
+        if (ageLo > ageHi) ageRangeOk = false;
+    }
+    for (const [field, con] of Object.entries(constraints)) {
+        const rule = (realism.ageRules || []).find(r => r.age === field);
+        if (rule && field in props) {
+            absorbed.add(field);
+            const prop = props[field];
+            const solid = (prop.oneOf || []).find(
+                b => !(b.type === 'string' && b.maxLength === 0)) || prop;
+            const pmin = solid.minimum ?? 0;
+            const pmax = solid.maximum ?? 120;
+            const num = v => (typeof v === 'number' ? v : Number(v));
+            if (con.type === 'equals' && !Array.isArray(con.value) &&
+                    Number.isFinite(num(con.value))) {
+                const v = num(con.value);
+                tightenAge(Math.max(pmin, Math.floor(v)), Math.min(pmax, Math.ceil(v)));
+            } else if (con.type === 'lessThan' && Number.isFinite(num(con.value))) {
+                tightenAge(pmin, Math.min(pmax, Math.ceil(num(con.value)) - 1));
+            } else if (con.type === 'greaterThan' && Number.isFinite(num(con.value))) {
+                tightenAge(Math.max(pmin, Math.floor(num(con.value)) + 1), pmax);
+            } else if (con.type === 'between' &&
+                    Number.isFinite(num(con.from)) && Number.isFinite(num(con.to))) {
+                tightenAge(Math.max(pmin, Math.floor(num(con.from))),
+                    Math.min(pmax, Math.ceil(num(con.to))));
+            }
+        } else if (con.type === 'equals' && !Array.isArray(con.value) &&
+                field in props) {
+            // bin / unit constraints on this schema's age rules
+            const ageRule = (realism.ageRules || []).find(
+                r => (r.bin === field || r.unit === field) && (r.age in props));
+            if (ageRule) {
+                absorbed.add(field);
+                if (field === ageRule.bin) {
+                    const m = String(con.value).match(/^(\d+)\s*-\s*(\d+)$/);
+                    if (m) tightenAge(Number(m[1]), Number(m[2]));
+                    else if (String(con.value).trim() === '100+') tightenAge(100, 120);
+                    // sentinel bins: absorbed but ignored (numeric age wins)
+                } else if (field === ageRule.unit) {
+                    const u = normText(con.value);
+                    if (u.startsWith('month')) tightenAge(0, 0);
+                    else if (u.startsWith('year')) tightenAge(1, 120);
+                    // 'Day' and sentinels: absorbed but ignored
+                }
+            }
+        }
+    }
+    if (ageConstrained && !ageRangeOk) {
+        console.warn('Age constraints have no feasible range - ignoring them');
+        ageLo = 0;
+        ageHi = 120;
+        ageConstrained = false;
+    }
 
     const countryEnum = schemaEnum(props.geo_loc_name_country) || [];
     const provinceEnum = schemaEnum(props.geo_loc_name_state_province_territory) || [];
@@ -452,16 +633,21 @@ function planRows(numRows, schema, stem, hierarchyMap) {
         return [...known];
     }
 
-    function pickGeo() {
+    function pickGeo(countryPool = null, provinceRestrict = null) {
+        const inPool = c => !countryPool || countryPool.includes(c);
         for (const strict of [true, false]) {
             for (let attempt = 0; attempt < 30; attempt++) {
                 const spot = weightedChoice(hotspots);
                 const country = spot.country;
-                if (!country) continue;
-                const candidates = provinceCandidates(country, strict);
+                if (!country || !inPool(country)) continue;
+                let candidates = provinceCandidates(country, strict);
                 if (candidates === null) {
+                    if (provinceRestrict) return { country, province: provinceRestrict };
                     if (provinceEnum.length > 0) return { country, province: choice(provinceEnum) };
                     return { country, province: null };
+                }
+                if (provinceRestrict) {
+                    candidates = candidates.filter(p => p === provinceRestrict);
                 }
                 if (candidates.length === 0) continue;
                 const preferred = (spot.provinces || []).filter(p => candidates.includes(p));
@@ -469,13 +655,70 @@ function planRows(numRows, schema, stem, hierarchyMap) {
             }
         }
         for (const country of countryEnum) {
-            const candidates = provinceCandidates(country);
+            if (!inPool(country)) continue;
+            let candidates = provinceCandidates(country);
+            if (provinceRestrict && candidates) {
+                candidates = candidates.filter(p => p === provinceRestrict);
+            }
             if (candidates && candidates.length > 0) return { country, province: choice(candidates) };
+        }
+        // a province constraint without a country pulls the country to a fit
+        if (provinceRestrict && !countryPool) {
+            for (const country of countryEnum) {
+                const cands = provinceCandidates(country);
+                if (cands && cands.includes(provinceRestrict)) {
+                    return { country, province: provinceRestrict };
+                }
+            }
+        }
+        // an explicit country wins over an incompatible province constraint
+        if (countryPool && countryPool.length > 0) {
+            const country = choice(countryPool);
+            const cands = provinceCandidates(country);
+            return {
+                country,
+                province: cands && cands.length > 0 ? choice(cands)
+                    : (provinceEnum.length > 0 ? choice(provinceEnum) : null),
+            };
         }
         return {
             country: countryEnum.length > 0 ? choice(countryEnum) : null,
             province: provinceEnum.length > 0 ? choice(provinceEnum) : null,
         };
+    }
+
+    // ---- geo constraints -> picker restrictions --------------------------
+    // A city pins its country's pool; a province pins countries that really
+    // contain it; an explicit country wins over an incompatible province.
+    const mainCountryCon = conEq('geo_loc_name_country');
+    const mainProvinceCon = conEq('geo_loc_name_state_province_territory');
+    const cityField = geoCfg.city;
+    const cityCon = (cityField in props && !schemaEnum(props[cityField]))
+        ? conEq(cityField) : null;
+    if (mainCountryCon) absorbed.add('geo_loc_name_country');
+    if (mainProvinceCon) absorbed.add('geo_loc_name_state_province_territory');
+    if (cityCon) absorbed.add(cityField);
+    let countryPool = null;
+    if (mainCountryCon) countryPool = [mainCountryCon];
+    if (cityCon) {
+        const cityCountries = Object.keys(cities)
+            .filter(c => (cities[c] || []).includes(cityCon));
+        if (cityCountries.length > 0) {
+            countryPool = countryPool
+                ? countryPool.filter(c => cityCountries.includes(c))
+                : cityCountries;
+        }
+        if (countryPool && countryPool.length === 0) {
+            // city does not exist in the pinned country: keep the country
+            countryPool = mainCountryCon ? [mainCountryCon] : null;
+        }
+    }
+    if (mainProvinceCon && !countryPool) {
+        const fit = countryEnum.filter(c => {
+            const cands = provinceCandidates(c);
+            return cands && cands.includes(mainProvinceCon);
+        });
+        if (fit.length > 0) countryPool = fit;
     }
 
     // Pathogen-level enum preferences (validated against the schema below).
@@ -533,15 +776,29 @@ function planRows(numRows, schema, stem, hierarchyMap) {
 
     function makeProfile(kind) {
         // Shared attributes of one outbreak cluster (or one sporadic row).
-        const { country, province } = pickGeo();
+        const { country, province } = pickGeo(countryPool, mainProvinceCon);
         let city = null;
         const cityF = geoCfg.city;
         if (cityF in props && !schemaEnum(props[cityF]) && country && cities[country]) {
-            city = choice(cities[country]);
+            city = (cityCon && cities[country].includes(cityCon))
+                ? cityCon : choice(cities[country]);
         }
         const offsets = ccfg.collectionOffsetsDays || [5];
-        const base = addDays(parseISODate(today), -choice(offsets));
-        const window = randInt(...(ccfg.windowDays || [7, 21]));
+        let base = addDays(parseISODate(today), -choice(offsets));
+        let window = randInt(...(ccfg.windowDays || [7, 21]));
+        if (dateConstrained) {
+            // fit the cluster window (or the sporadic point) inside the
+            // allowed anchor range from the date constraints
+            const span = Math.round((anchorHi - anchorLo) / 86400000);
+            window = Math.min(window, Math.max(0, span));
+            const cap = kind === 'cluster' ? addDays(anchorHi, -window) : anchorHi;
+            if (cap.getTime() < anchorLo.getTime()) {
+                base = anchorLo;
+            } else {
+                base = addDays(anchorLo,
+                    randInt(0, Math.round((cap - anchorLo) / 86400000)));
+            }
+        }
         const profile = { kind, country, province, city, base, window, ids: {} };
 
         if (kind === 'cluster') {
@@ -557,7 +814,9 @@ function planRows(numRows, schema, stem, hierarchyMap) {
 
         // host profile
         if ((realism.ageRules || []).some(r => r.age in props)) {
-            profile.ageYears = Math.min(120, Math.floor(triangular(0, 25, 90)));
+            profile.ageYears = ageConstrained
+                ? randInt(ageLo, ageHi)
+                : Math.min(120, Math.floor(triangular(0, 25, 90)));
         }
         for (const sexF of ['host_sex', 'subject_sex', 'host_gender']) {
             if (sexF in props) {
@@ -617,6 +876,13 @@ function planRows(numRows, schema, stem, hierarchyMap) {
                 const state = weightedPick(keys, weights);
                 profile.health = [state, byState[state]];
             }
+            const healthCon = conEq(stateF);
+            if (healthCon && enumVals.includes(healthCon)) {
+                absorbed.add(stateF);
+                // spec from byState keeps onset/outcome coherent; a state
+                // outside byState gets the safe no-spec treatment
+                profile.health = [healthCon, byState[healthCon] || null];
+            }
         }
 
         const statusF = vaccCfg.status;
@@ -643,6 +909,11 @@ function planRows(numRows, schema, stem, hierarchyMap) {
                 const status = weightedPick(keys, weights);
                 profile.vaccination = [status, byStatus[status]];
             }
+            const vaccCon = conEq(statusF);
+            if (vaccCon && enumVals.includes(vaccCon)) {
+                absorbed.add(statusF);
+                profile.vaccination = [vaccCon, byStatus[vaccCon] || null];
+            }
         }
 
         if (kind === 'cluster' && purposePrefs.length > 0) {
@@ -665,40 +936,64 @@ function planRows(numRows, schema, stem, hierarchyMap) {
         const noValues = (histEnum || []).filter(v => normText(v).startsWith('no'));
         const canTravel = histEnum === null ||
             histEnum.some(v => !normText(v).startsWith('no'));
-        let travels = canTravel && Math.random() < Number(travelCfg.share ?? 0.15);
+        const destCon = conEq(destF);
+        const histCon = histF in props ? conEq(histF) : null;
+        const depF = travelCfg.departureField;
+        const depPinned = depF in props && forcedDates[depF] !== undefined;
+        if (destCon) absorbed.add(destF);
+        if (histCon) absorbed.add(histF);
+        // explicit constraints decide travel: an explicit "no" wins over a
+        // destination or a pinned departure date (both imply travel)
+        let travels;
+        if (histCon) {
+            travels = !normText(histCon).startsWith('no') && canTravel;
+        } else if (destCon || depPinned) {
+            travels = true;
+        } else {
+            travels = canTravel && Math.random() < Number(travelCfg.share ?? 0.15);
+        }
         if (!travels && histEnum !== null && noValues.length === 0 &&
                 !blankAllowed(props[histF])) {
             travels = canTravel; // the schema can only say "travelled"
         }
         const destEnum = schemaEnum(props[destF]) || [];
-        const depF = travelCfg.departureField;
         if (travels) {
             const foreign = destEnum.filter(c => c !== country);
             const pool = foreign.length > 0 ? foreign : countryEnum.filter(c => c !== country);
-            if (pool.length > 0) out[destF] = choice(pool);
-            if (depF in props) {
+            if (destCon && destCon !== country &&
+                    (destEnum.length === 0 || destEnum.includes(destCon))) {
+                out[destF] = destCon;
+            } else if (pool.length > 0) {
+                out[destF] = choice(pool);
+            }
+            if (depF in props && !depPinned) {
                 const [lo, hi] = travelCfg.departureOffsetDays || [7, 90];
                 out[depF] = fmtISODate(addDays(parseISODate(collection), -randInt(lo, hi)));
             }
             if (histF in props) {
-                let want = (travelCfg.historyTravelValues || ['Yes'])
-                    .filter(v => (histEnum || []).includes(v));
-                if (want.length === 0 && histEnum) {
-                    want = histEnum.filter(v => !normText(v).startsWith('no'));
+                if (histCon && !normText(histCon).startsWith('no')) {
+                    out[histF] = histCon;
+                } else {
+                    let want = (travelCfg.historyTravelValues || ['Yes'])
+                        .filter(v => (histEnum || []).includes(v));
+                    if (want.length === 0 && histEnum) {
+                        want = histEnum.filter(v => !normText(v).startsWith('no'));
+                    }
+                    if (want.length > 0) out[histF] = choice(want);
+                    else if (histEnum === null) out[histF] = 'Yes';
                 }
-                if (want.length > 0) out[histF] = choice(want);
-                else if (histEnum === null) out[histF] = 'Yes';
             }
         } else {
             if (histF in props) {
-                if (noValues.length > 0) out[histF] = choice(noValues);
+                if (histCon) out[histF] = histCon;
+                else if (noValues.length > 0) out[histF] = choice(noValues);
                 else if (histEnum === null) out[histF] = 'No';
             }
             if (blankAllowed(props[destF])) out[destF] = '';
             else if (country && (destEnum.length === 0 || destEnum.includes(country))) {
                 out[destF] = country;
             }
-            if (depF in props && blankAllowed(props[depF])) out[depF] = '';
+            if (depF in props && blankAllowed(props[depF]) && !depPinned) out[depF] = '';
         }
         return out;
     }
@@ -728,16 +1023,40 @@ function planRows(numRows, schema, stem, hierarchyMap) {
         for (const group of geoCfg.groups || []) {
             const cF = group.country, pF = group.province;
             const isMain = cF === 'geo_loc_name_country';
+            const cCon = cF in props ? conEq(cF) : null;
+            const pCon = pF in props ? conEq(pF) : null;
+            if (cCon) absorbed.add(cF);
+            if (pCon) absorbed.add(pF);
+            // a constrained province pulls its group's country to a fit
+            // (unless the country itself is constrained — country wins)
+            if (pCon && !cCon && cF in props && !(isMain && mainCountryCon)) {
+                const fit = countryEnum.find(c => {
+                    const cands = provinceCandidates(c);
+                    return cands && cands.includes(pCon);
+                });
+                if (fit) values[cF] = fit;
+            }
             if (cF in props && (isMain || mainCountry)) {
-                if (isMain || Math.random() < Number(geoCfg.secondarySameCountryShare ?? 0.8)) {
+                if (cCon) {
+                    values[cF] = cCon;
+                } else if (isMain || Math.random() < Number(geoCfg.secondarySameCountryShare ?? 0.8)) {
                     values[cF] = mainCountry;
                 } else {
                     const others = hotspots.map(h => h.country).filter(c => c !== mainCountry);
                     values[cF] = others.length > 0 ? choice(others) : mainCountry;
                 }
             }
-            if (pF in props && profile.province) {
-                if (isMain || values[cF] === mainCountry) {
+            if (pF in props && (pCon || profile.province)) {
+                if (pCon) {
+                    const cands = provinceCandidates(values[cF]);
+                    if (!cands || cands.includes(pCon)) {
+                        values[pF] = pCon;
+                    } else if (isMain || values[cF] === mainCountry) {
+                        values[pF] = profile.province;
+                    } else if (cands.length > 0) {
+                        values[pF] = choice(cands);
+                    }
+                } else if (isMain || values[cF] === mainCountry) {
                     values[pF] = profile.province;
                 } else {
                     const candidates = provinceCandidates(values[cF]);
@@ -753,6 +1072,11 @@ function planRows(numRows, schema, stem, hierarchyMap) {
 
         // dates — everything derived from this row's collection date
         Object.assign(values, deriveDates(collection, props, dateCfg));
+        // '=' date constraints pin specific derived dates; the anchor-range
+        // math guarantees they still sit inside their dateRules window
+        for (const [f, v] of Object.entries(forcedDates)) {
+            if (f in props) values[f] = v;
+        }
 
         // clinical picture
         const health = profile.health;
@@ -888,7 +1212,7 @@ function planRows(numRows, schema, stem, hierarchyMap) {
         Object.assign(values, profile.typing || {});
         if (profile.purpose) values[purposeF] = profile.purpose;
 
-        return { values, collection, prefers, pairParents, ctx };
+        return { values, collection, prefers, pairParents, ctx, absorbed };
     }
 
     const plans = [];
@@ -919,8 +1243,9 @@ function generateDummyData(schema, numRows, submissionName, constraints, errorCo
     const errorRate = errorConfig.rate / 100;
     const errorTypes = errorConfig.types;
 
-    // Cluster-aware row plans (realism.json) — same engine as the CLI
-    const plans = planRows(numRows, schema, schemaStem, countryToProvincesMap || {});
+    // Cluster-aware row plans (realism.json) — same engine as the CLI;
+    // constraints feed the planner so derived fields stay coherent
+    const plans = planRows(numRows, schema, schemaStem, countryToProvincesMap || {}, constraints);
 
     for (let i = 0; i < numRows; i++) {
         const plan = plans[i];
@@ -944,7 +1269,9 @@ function generateDummyData(schema, numRows, submissionName, constraints, errorCo
 
         for (const [propName, propDetails] of Object.entries(properties)) {
             let value;
-            const constraint = constraints[propName];
+            // absorbed fields were applied by the planner (coherently);
+            // everything else keeps the fill-time override
+            const constraint = plan.absorbed.has(propName) ? null : constraints[propName];
 
             if (propName === 'fasta_file_name') {
                 value = `${submissionBase}_FILE_${fastaFileNum}.fasta`;
@@ -974,7 +1301,8 @@ function generateDummyData(schema, numRows, submissionName, constraints, errorCo
         if (!addErrorToThisRow) {
             for (const req of required) {
                 if (req in properties && (row[req] === undefined || row[req] === null || row[req] === '')) {
-                    row[req] = generateDummyValue(req, properties[req], plan, constraints[req], true);
+                    const reqCon = plan.absorbed.has(req) ? null : constraints[req];
+                    row[req] = generateDummyValue(req, properties[req], plan, reqCon, true);
                 }
             }
 
@@ -1066,14 +1394,49 @@ function constraintFieldKind(field, prop) {
     return 'text';
 }
 
+function buildValueInput(kind, prop, previous, placeholder) {
+    let input;
+    if (kind === 'enum') {
+        input = document.createElement('select');
+        input.innerHTML = schemaEnum(prop).map(v =>
+            `<option value="${escapeHtml(String(v))}">${escapeHtml(String(v))}</option>`).join('');
+        if (previous && [...input.options].some(o => o.value === previous)) {
+            input.value = previous;
+        }
+    } else if (kind === 'number') {
+        input = document.createElement('input');
+        input.type = 'number';
+        // limits may sit on a oneOf branch rather than the property itself
+        const solid = (prop.oneOf || []).find(
+            b => !(b.type === 'string' && b.maxLength === 0)) || prop;
+        if (solid.minimum !== undefined) input.min = solid.minimum;
+        if (solid.maximum !== undefined) input.max = solid.maximum;
+        input.placeholder = placeholder || 'number';
+        input.value = previous;
+    } else if (kind === 'date') {
+        input = document.createElement('input');
+        input.type = 'date';
+        if (/^\d{4}-\d{2}-\d{2}$/.test(previous || '')) input.value = previous;
+    } else {
+        input = document.createElement('input');
+        input.type = 'text';
+        input.placeholder = placeholder || 'value';
+        input.value = previous || '';
+    }
+    input.className = 'c-value-input';
+    return input;
+}
+
 function syncConstraintRow(row) {
     // Rebuild the operator + value controls for the row's selected field,
-    // preserving the previous value when it still makes sense.
+    // preserving previous values when they still make sense. 'between' shows
+    // a two-input range control.
     const fieldSel = row.querySelector('.c-field');
     const opSel = row.querySelector('.c-op');
     const valueHost = row.querySelector('.c-value');
     const prop = schemaProperties[fieldSel.value];
-    const previousValue = (valueHost.querySelector('.c-value-input') || {}).value || '';
+    const previousValues = [...valueHost.querySelectorAll('.c-value-input')]
+        .map(i => i.value);
 
     if (!prop) {
         opSel.innerHTML = '<option>=</option>';
@@ -1083,43 +1446,32 @@ function syncConstraintRow(row) {
     }
 
     const kind = constraintFieldKind(fieldSel.value, prop);
-    const ops = kind === 'number' ? ['=', '<', '>'] : ['='];
+    const ops = kind === 'number' ? ['=', '<', '>', 'between']
+        : kind === 'date' ? ['=', '<=', '>=', 'between']
+            : ['='];
+    const opLabel = o => (o === '<' ? '&lt;' : o === '>' ? '&gt;'
+        : o === '<=' ? '&le;' : o === '>=' ? '&ge;' : o);
     const previousOp = opSel.value;
-    opSel.innerHTML = ops.map(o =>
-        `<option value="${o}">${o === '<' ? '&lt;' : o === '>' ? '&gt;' : '='}</option>`).join('');
+    opSel.innerHTML = ops.map(o => `<option value="${o}">${opLabel(o)}</option>`).join('');
     opSel.disabled = ops.length === 1;
     if (ops.includes(previousOp)) opSel.value = previousOp;
 
-    let input;
-    if (kind === 'enum') {
-        input = document.createElement('select');
-        input.innerHTML = schemaEnum(prop).map(v =>
-            `<option value="${escapeHtml(String(v))}">${escapeHtml(String(v))}</option>`).join('');
-        if (previousValue && [...input.options].some(o => o.value === previousValue)) {
-            input.value = previousValue;
-        }
-    } else if (kind === 'number') {
-        input = document.createElement('input');
-        input.type = 'number';
-        // limits may sit on a oneOf branch rather than the property itself
-        const solid = (prop.oneOf || []).find(b => !(b.type === 'string' && b.maxLength === 0)) || prop;
-        if (solid.minimum !== undefined) input.min = solid.minimum;
-        if (solid.maximum !== undefined) input.max = solid.maximum;
-        input.placeholder = 'number';
-        input.value = previousValue;
-    } else if (kind === 'date') {
-        input = document.createElement('input');
-        input.type = 'date';
-        if (/^\d{4}-\d{2}-\d{2}$/.test(previousValue)) input.value = previousValue;
-    } else {
-        input = document.createElement('input');
-        input.type = 'text';
-        input.placeholder = 'value';
-        input.value = previousValue;
-    }
-    input.className = 'c-value-input';
     valueHost.innerHTML = '';
-    valueHost.appendChild(input);
+    if (opSel.value === 'between') {
+        const wrap = document.createElement('div');
+        wrap.className = 'c-value-range';
+        wrap.style.cssText = 'display:grid;grid-template-columns:1fr auto 1fr;' +
+            'gap:4px;align-items:center;width:100%';
+        const from = buildValueInput(kind, prop, previousValues[0] || '', 'from');
+        const sep = document.createElement('span');
+        sep.textContent = '\u2013';
+        sep.style.cssText = 'color:#888;text-align:center';
+        const to = buildValueInput(kind, prop, previousValues[1] || '', 'to');
+        wrap.append(from, sep, to);
+        valueHost.appendChild(wrap);
+    } else {
+        valueHost.appendChild(buildValueInput(kind, prop, previousValues[0] || ''));
+    }
 }
 
 function refreshConstraintEmptyState() {
@@ -1142,6 +1494,7 @@ function addConstraintRow() {
     fillConstraintFieldOptions(row.querySelector('.c-field'));
     syncConstraintRow(row);
     row.querySelector('.c-field').addEventListener('change', () => syncConstraintRow(row));
+    row.querySelector('.c-op').addEventListener('change', () => syncConstraintRow(row));
     row.querySelector('.c-remove').addEventListener('click', () => {
         row.remove();
         refreshConstraintEmptyState();
@@ -1162,17 +1515,32 @@ function updateConstraintRowsForSchema() {
 }
 
 function readConstraintRows() {
-    // Same object shape parseConstraints() produced. Repeating a field with
-    // '=' collects an array (the generator picks one at random).
+    // Same object shape the generator has always consumed. Repeating a field
+    // with '=' collects an array (one is picked at random); 'between' becomes
+    // {from, to}; <=/>= become onOrBefore/onOrAfter (dates).
     const constraints = {};
     const equalsSeen = new Set();
     document.querySelectorAll('#constraintRows .constraint-row').forEach(row => {
         const field = row.querySelector('.c-field').value;
         const op = row.querySelector('.c-op').value;
-        const input = row.querySelector('.c-value-input');
-        if (!field || !input || input.value === '' || input.value === undefined) return;
+        const inputs = [...row.querySelectorAll('.c-value-input')];
+        if (!field || inputs.length === 0) return;
+        const asNum = el => (el.type === 'number' ? Number(el.value) : el.value);
+
+        if (op === 'between') {
+            if (inputs.length < 2) return;
+            const [a, b] = inputs;
+            if (a.value === '' || b.value === '') return;
+            let from = asNum(a), to = asNum(b);
+            if (from > to) [from, to] = [to, from];
+            constraints[field] = { type: 'between', from, to };
+            return;
+        }
+
+        const input = inputs[0];
+        if (input.value === '' || input.value === undefined) return;
         if (op === '=') {
-            const value = input.type === 'number' ? Number(input.value) : input.value;
+            const value = asNum(input);
             if (equalsSeen.has(field)) {
                 const existing = constraints[field].value;
                 constraints[field] = {
@@ -1187,6 +1555,10 @@ function readConstraintRows() {
             constraints[field] = { type: 'lessThan', value: Number(input.value) };
         } else if (op === '>') {
             constraints[field] = { type: 'greaterThan', value: Number(input.value) };
+        } else if (op === '<=') {
+            constraints[field] = { type: 'onOrBefore', value: input.value };
+        } else if (op === '>=') {
+            constraints[field] = { type: 'onOrAfter', value: input.value };
         }
     });
     return constraints;
@@ -1215,6 +1587,164 @@ async function loadSchemaForConstraints(schemaFile) {
 document.getElementById('addConstraintBtn').addEventListener('click', addConstraintRow);
 document.getElementById('schemaFile').addEventListener('change',
     e => loadSchemaForConstraints(e.target.value));
+
+// --- Preset constraint bundles --------------------------------------------
+// Schema-aware: values are resolved against the loaded schema's enums so a
+// preset never produces an invalid value; fields the schema lacks are skipped.
+
+function buildPreset(name) {
+    const props = schemaProperties;
+    const has = f => f in props;
+    const enumOf = f => schemaEnum(props[f]);
+    const specs = [];
+    const today = parseISODate(todayStr());
+    const iso = d => fmtISODate(d);
+    const enumMatch = (f, re) => {
+        const vals = enumOf(f) || [];
+        return vals.find(v => re.test(String(v))) || null;
+    };
+    const hotCountry = () => {
+        const hot = (realismRules && realismRules.hotspots) || [];
+        const enumVals = enumOf('geo_loc_name_country') || [];
+        const found = hot.find(h => enumVals.includes(h.country));
+        return found ? found.country : (enumVals[0] || null);
+    };
+    const foreignDest = () => {
+        const enumVals = enumOf('geo_loc_name_country') || [];
+        const hot = new Set(((realismRules && realismRules.hotspots) || [])
+            .map(h => h.country));
+        const others = enumVals.filter(c => !hot.has(c));
+        return others.length ? choice(others) : (enumVals[0] || null);
+    };
+
+    switch (name) {
+        case 'outbreak': {
+            if (has('sample_collection_date')) {
+                specs.push({
+                    field: 'sample_collection_date', op: 'between',
+                    from: iso(addDays(today, -90)), to: iso(today),
+                });
+            }
+            const purpose = enumMatch('purpose_of_sampling', /outbreak/i);
+            if (purpose) specs.push({ field: 'purpose_of_sampling', op: '=', value: purpose });
+            const country = hotCountry();
+            if (country) specs.push({ field: 'geo_loc_name_country', op: '=', value: country });
+            break;
+        }
+        case 'travel': {
+            if (has('travel_history')) {
+                const enumVals = enumOf('travel_history');
+                let hist = null;
+                if (enumVals) {
+                    hist = enumVals.find(v => /yes/i.test(String(v)))
+                        || enumVals.find(v => !normText(v).startsWith('no'));
+                } else {
+                    hist = 'Yes'; // free-text field
+                }
+                if (hist) specs.push({ field: 'travel_history', op: '=', value: hist });
+            }
+            if (has('destination_of_most_recent_travel_country')) {
+                const dest = foreignDest();
+                if (dest) {
+                    specs.push({
+                        field: 'destination_of_most_recent_travel_country',
+                        op: '=', value: dest,
+                    });
+                }
+            }
+            if (has('most_recent_departure_date')) {
+                specs.push({
+                    field: 'most_recent_departure_date', op: '>=',
+                    value: iso(addDays(today, -180)),
+                });
+            }
+            break;
+        }
+        case 'single-country': {
+            const country = hotCountry();
+            if (country) specs.push({ field: 'geo_loc_name_country', op: '=', value: country });
+            break;
+        }
+        case 'recent': {
+            if (has('sample_collection_date')) {
+                specs.push({
+                    field: 'sample_collection_date', op: '>=',
+                    value: iso(addDays(today, -30)),
+                });
+            }
+            break;
+        }
+        case 'vaccinated': {
+            let status = enumMatch('vaccination_status', /fully/i);
+            if (!status) {
+                status = (enumOf('vaccination_status') || []).find(v =>
+                    /vaccin/i.test(String(v)) && !/^(not|un|no)\b/i.test(String(v))) || null;
+            }
+            if (!status) status = enumMatch('vaccination_status', /vaccin/i);
+            if (status && has('vaccination_status')) {
+                specs.push({ field: 'vaccination_status', op: '=', value: status });
+            }
+            break;
+        }
+        case 'pediatric': {
+            const rule = ((realismRules && realismRules.ageRules) || [])
+                .find(r => r.age in props);
+            if (rule) specs.push({ field: rule.age, op: '<', value: 5 });
+            break;
+        }
+        default:
+            return [];
+    }
+    return specs.filter(s => s.field in props);
+}
+
+function setConstraintRows(specs) {
+    const host = document.getElementById('constraintRows');
+    host.innerHTML = '';
+    for (const spec of specs) {
+        addConstraintRow();
+        const row = host.lastElementChild;
+        const fieldSel = row.querySelector('.c-field');
+        fieldSel.value = spec.field;
+        fieldSel.dispatchEvent(new Event('change')); // rebuilds op + value
+        const opSel = row.querySelector('.c-op');
+        if ([...opSel.options].some(o => o.value === spec.op)) {
+            opSel.value = spec.op;
+            opSel.dispatchEvent(new Event('change'));
+        }
+        const inputs = row.querySelectorAll('.c-value-input');
+        if (spec.op === 'between') {
+            if (inputs[0]) inputs[0].value = spec.from ?? '';
+            if (inputs[1]) inputs[1].value = spec.to ?? '';
+        } else if (inputs[0]) {
+            inputs[0].value = spec.value ?? '';
+        }
+    }
+    refreshConstraintEmptyState();
+}
+
+const presetSelect = document.getElementById('constraintPreset');
+if (presetSelect) {
+    presetSelect.addEventListener('change', e => {
+        const name = e.target.value;
+        if (!name) return;
+        const label = e.target.selectedOptions[0]
+            ? e.target.selectedOptions[0].textContent : name;
+        if (Object.keys(schemaProperties).length === 0) {
+            log('Select a schema before applying a preset', 'error');
+            e.target.value = '';
+            return;
+        }
+        const specs = buildPreset(name);
+        if (specs.length === 0) {
+            log(`Preset "${label}" does not apply to this schema`, 'error');
+            e.target.value = '';
+            return;
+        }
+        setConstraintRows(specs);
+        log(`Applied preset: ${label} (${specs.length} constraint${specs.length > 1 ? 's' : ''})`, 'success');
+    });
+}
 
 document.getElementById('addErrors').addEventListener('change', function(e) {
     const errorOptions = document.getElementById('errorOptions');

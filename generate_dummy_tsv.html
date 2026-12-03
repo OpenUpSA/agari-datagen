@@ -41,7 +41,9 @@
         .error-type-item input[type="checkbox"] { width: 16px; height: 16px; }
         /* Field constraints builder */
         .constraint-rows { display: grid; gap: 8px; margin-bottom: 12px; }
-        .constraint-row { display: grid; grid-template-columns: minmax(0, 1.4fr) 76px minmax(0, 1.3fr) 42px; gap: 8px; align-items: center; }
+        .constraint-row { display: grid; grid-template-columns: minmax(0, 1.4fr) 88px minmax(0, 1.3fr) 42px; gap: 8px; align-items: center; }
+        .preset-bar { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; align-items: center; margin-bottom: 14px; }
+        .preset-bar label { margin-bottom: 0; white-space: nowrap; }
         .constraint-row select, .constraint-row input { padding: 10px; }
         .constraint-empty { font-size: 13px; color: #888; font-style: italic; margin-bottom: 10px; }
         .btn-secondary { width: auto; display: inline-block; padding: 10px 18px; background: white; color: #2c3e50; border: 2px solid #2c3e50; font-size: 14px; }
@@ -93,10 +95,22 @@
                 <div class="section-title">Field Constraints (Optional)</div>
                 <div class="form-group">
                     <label>Field Value Constraints</label>
+                    <div class="preset-bar">
+                        <label for="constraintPreset">Preset</label>
+                        <select id="constraintPreset">
+                            <option value="">Choose a preset…</option>
+                            <option value="outbreak">Outbreak investigation (last 90 days)</option>
+                            <option value="travel">Travel-associated cases</option>
+                            <option value="single-country">Single-country focus</option>
+                            <option value="recent">Recent cases (last 30 days)</option>
+                            <option value="vaccinated">Vaccination cohort</option>
+                            <option value="pediatric">Pediatric cases (&lt; 5 years)</option>
+                        </select>
+                    </div>
                     <div id="constraintRows" class="constraint-rows"></div>
                     <div id="constraintEmpty" class="constraint-empty">No constraints — every field will be generated randomly.</div>
                     <button type="button" id="addConstraintBtn" class="btn-secondary">+ Add constraint</button>
-                    <div class="hint">Pick a field from the selected schema, then pin its value: a dropdown for list fields, a number with &lt; / &gt; operators for numeric fields, a date picker for dates. Repeat a field with = to pick randomly among several values. Constraints combine with AND.</div>
+                    <div class="hint">Start from a preset or add rows yourself: pick a field, then pin its value — a dropdown for list fields, number ranges (= &lt; &gt; between) for numeric fields, date ranges (= &le; &ge; between) for dates. Repeat a field with = to pick randomly among several values. Constraints combine with AND.</div>
                 </div>
                 <div class="section-title">FASTA Configuration (Optional)</div>
                 <div class="form-group">
