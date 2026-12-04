@@ -41,7 +41,18 @@ The configuration is in `netlify.toml`.
 4. Optionally add field constraints — pick a preset (outbreak, travel, single-country, recent, vaccination, pediatric) or add rows of field / operator / value dropdowns; dates support `= / ≤ / ≥ / between`, numbers `= / < / > / between` (repeat a field with = to pick randomly among values)
 5. Optionally enable validation error injection
 6. Click "Generate & Download"
+After generation the **Preview** panel opens right below the form — a
+dashboard-style view of the just-generated rows (no upload needed):
 
+- **Dashboard tab** — Africa map with donut markers per province (segments =
+  the selected breakdown field), 12-month stats card, stacked-area timeline,
+  clickable legend and a country→province location filter — mirroring the
+  agari-frontend pathogen dashboard (same basemap geojsons, slim-copied into
+  `maps/`; rivers/lakes skipped to save 42 MB).
+- **Table tab** — all generated rows with sticky headers and an any-column
+  text filter (handy before uploading to the platform).
+- **Load TSV** — the same panel can open any TSV directly (e.g. the file
+  from a CLI-generated zip), so CLI output previews too.
 ## File Structure
 
 - `index.html` - Main application interface
@@ -53,6 +64,8 @@ The configuration is in `netlify.toml`.
 - `realism.json` - Shared realism rules (date chains, field pairs, clusters, hotspots, pathogen preferences)
 - `cities.json` - City lists per hotspot country for `geo_loc_name_city`
 - `lint_tsv.py` - Schema + semantic linter for generated TSVs
+- `preview.js` - Preview panel logic (TSV parse, aggregates, map, charts, table)
+- `maps/` - Slim map asset copy from agari-frontend (countries/provinces/labels)
 - `test_realism.py` - Realism regression tests
 - `africa_hierarchical_enriched.json` - Hierarchical geographic data for country-province validation
 

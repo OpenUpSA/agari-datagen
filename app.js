@@ -1852,6 +1852,19 @@ document.getElementById('generatorForm').addEventListener('submit', async functi
         const schemaStem = schemaFile.replace(/\.json$/, '');
         const data = generateDummyData(schema, numRows, submissionName, constraints, errorConfig, fileCount, allowBlankFastaHeaders, schemaStem);
         log('Data generated successfully', 'success');
+        if (window.showPreviewPanel) {
+            // immediate dashboard preview of the in-memory rows
+            const previewRows = data.map(row => {
+                const o = {};
+                for (const [k, v] of Object.entries(row)) {
+                    if (k.startsWith('_')) continue;
+                    o[k] = Array.isArray(v) ? v.join(', ')
+                        : (v === null || v === undefined ? '' : String(v));
+                }
+                return o;
+            });
+            showPreviewPanel(previewRows, tsvName);
+        }
         
         log('Converting to TSV format...');
         const tsvContent = dataToTSV(data);
