@@ -1,0 +1,7 @@
+{
+    "version": 8,
+    "name": "Local Africa Map",
+    "glyphs": "https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf",
+    "sources": {},
+    "layers": []
+}

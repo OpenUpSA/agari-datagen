@@ -38,10 +38,23 @@ The configuration is in `netlify.toml`.
 1. Select a JSON schema from the dropdown
 2. Enter a submission name (e.g., "MPOX", "COVID")
 3. Set the number of rows to generate
-4. Optionally add field constraints — add rows of field / operator / value dropdowns (repeat a field with = to pick randomly among values)
+4. Optionally add field constraints — pick a preset (outbreak, travel, single-country, recent, vaccination, pediatric) or add rows of field / operator / value dropdowns; dates support `= / ≤ / ≥ / between`, numbers `= / < / > / between` (repeat a field with = to pick randomly among values)
 5. Optionally enable validation error injection
-6. Click "Generate & Download"
+6. Click "⚡ Generate" — rows appear on the preview immediately; tweak any
+   constraint and the map/charts/table regenerate live (debounced). Click
+   "⬇ Download ZIP" when you are happy to get the TSV + FASTA archive.
+After generation the **Preview** panel opens right below the form — a
+dashboard-style view of the just-generated rows (no upload needed):
 
+- **Dashboard tab** — Africa map with donut markers per province (segments =
+  the selected breakdown field), 12-month stats card, stacked-area timeline,
+  clickable legend and a country→province location filter — mirroring the
+  agari-frontend pathogen dashboard (same basemap geojsons, slim-copied into
+  `maps/`; rivers/lakes skipped to save 42 MB).
+- **Table tab** — all generated rows with sticky headers and an any-column
+  text filter (handy before uploading to the platform).
+- **Load TSV** — the same panel can open any TSV directly (e.g. the file
+  from a CLI-generated zip), so CLI output previews too.
 ## File Structure
 
 - `index.html` - Main application interface
@@ -53,6 +66,8 @@ The configuration is in `netlify.toml`.
 - `realism.json` - Shared realism rules (date chains, field pairs, clusters, hotspots, pathogen preferences)
 - `cities.json` - City lists per hotspot country for `geo_loc_name_city`
 - `lint_tsv.py` - Schema + semantic linter for generated TSVs
+- `preview.js` - Preview panel logic (TSV parse, aggregates, map, charts, table)
+- `maps/` - Slim map asset copy from agari-frontend (countries/provinces/labels)
 - `test_realism.py` - Realism regression tests
 - `africa_hierarchical_enriched.json` - Hierarchical geographic data for country-province validation
 
@@ -92,9 +107,10 @@ Regression tests: `python3 test_realism.py` - all seven schemas must lint
 clean, plus cluster/hotspot/date-window assertions, `--seed` reproducibility
 and a no-random-free-text check.
 
-Notes: the browser generator is non-deterministic by design; web UI field
-constraints still override generated values (coherence rules then no longer
-apply to those fields - run the linter to see).
+Notes: the browser generator is non-deterministic by design. Constraints
+feed the planner for date, age, geography, health, vaccination and travel
+fields — so ranges and presets keep the output coherent (lint-clean); other
+fields are pinned at fill time.
 
 ## Hierarchical Geographic Validation
 
