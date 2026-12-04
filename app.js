@@ -1806,126 +1806,204 @@ async function initializeApp() {
 
 initializeApp();
 
-document.getElementById('generatorForm').addEventListener('submit', async function(e) {
-    e.preventDefault();
-    clearLog();
-    const generateBtn = document.getElementById('generateBtn');
-    generateBtn.disabled = true;
-    generateBtn.textContent = 'Generating...';
-    
-    try {
-        const submissionName = document.getElementById('submissionName').value.trim();
-        const schemaFile = document.getElementById('schemaFile').value;
-        const numRows = parseInt(document.getElementById('numRows').value);
-        const fileCount = parseInt(document.getElementById('fileCount').value);
-        const zipName = document.getElementById('zipName').value;
-        const addErrors = document.getElementById('addErrors').checked;
-        const allowBlankFastaHeaders = document.getElementById('allowBlankFastaHeaders').checked;
-        
-        const constraints = readConstraintRows();
-        if (Object.keys(constraints).length > 0) {
-            log(`Applied constraints to ${Object.keys(constraints).length} field(s)`, 'info');
+// --- generate / download split ---------------------------------------------
+// Generate builds rows in memory and previews them right away; Download packs
+// the current rows (+ FASTA) into the ZIP. After the first Generate, any form
+// change regenerates live (debounced), so the map follows along as you tweak.
+
+let generatedRows = null;   // raw rows (arrays + _-internals intact)
+let generatedMeta = null;   // { tsvName, zipName }
+let schemaCache = new Map();
+let autoRegenTimer = null;
+let generateRunId = 0;
+let hasGenerated = false;
+
+function readFormConfig() {
+    const submissionName = document.getElementById('submissionName').value.trim();
+    const schemaFile = document.getElementById('schemaFile').value;
+    const numRows = parseInt(document.getElementById('numRows').value, 10);
+    const fileCount = parseInt(document.getElementById('fileCount').value, 10);
+    const zipName = document.getElementById('zipName').value.trim() || 'output.zip';
+    const addErrors = document.getElementById('addErrors').checked;
+    const allowBlankFastaHeaders = document.getElementById('allowBlankFastaHeaders').checked;
+    if (!schemaFile || !Number.isFinite(numRows) || numRows < 1) return null;
+    const constraints = readConstraintRows();
+    const errorConfig = {
+        enabled: addErrors,
+        rate: addErrors ? parseInt(document.getElementById('errorRate').value, 10) : 0,
+        types: [],
+    };
+    if (addErrors) {
+        if (document.getElementById('errorMissing').checked) errorConfig.types.push('missing');
+        if (document.getElementById('errorInvalidDate').checked) errorConfig.types.push('invalidDate');
+        if (document.getElementById('errorOutOfRange').checked) errorConfig.types.push('outOfRange');
+        if (document.getElementById('errorInvalidEnum').checked) errorConfig.types.push('invalidEnum');
+        if (document.getElementById('errorWrongType').checked) errorConfig.types.push('wrongType');
+    }
+    return {
+        submissionName, schemaFile, numRows,
+        fileCount: Number.isFinite(fileCount) && fileCount > 0 ? fileCount : 1,
+        zipName, constraints, errorConfig, allowBlankFastaHeaders,
+        tsvName: `${(submissionName || 'data').replace(/\s+/g, '_').toLowerCase()}.tsv`,
+    };
+}
+
+async function loadSchemaCached(schemaFile) {
+    if (!schemaCache.has(schemaFile)) {
+        const response = await fetch(`/api/schema/${schemaFile}`);
+        schemaCache.set(schemaFile, await response.json());
+    }
+    return schemaCache.get(schemaFile);
+}
+
+function rowsToPreview(data) {
+    const previewRows = [];
+    for (const row of data) {
+        const o = {};
+        for (const [k, v] of Object.entries(row)) {
+            if (k.startsWith('_')) continue;
+            o[k] = Array.isArray(v) ? v.join(', ')
+                : (v === null || v === undefined ? '' : String(v));
         }
-        
-        if (allowBlankFastaHeaders) {
+        previewRows.push(o);
+    }
+    return previewRows;
+}
+
+function updateDownloadButton() {
+    const btn = document.getElementById('downloadBtn');
+    if (btn) btn.disabled = !generatedRows;
+}
+
+async function generateData(fromUser) {
+    const cfg = readFormConfig();
+    if (!cfg) {
+        if (fromUser) log('Select a schema and set a row count first', 'error');
+        return false;
+    }
+    const runId = ++generateRunId;
+    const generateBtn = document.getElementById('generateBtn');
+    if (fromUser) {
+        clearLog();
+        generateBtn.disabled = true;
+        generateBtn.textContent = 'Generating…';
+        if (Object.keys(cfg.constraints).length > 0) {
+            log(`Applied constraints to ${Object.keys(cfg.constraints).length} field(s)`, 'info');
+        }
+        if (cfg.allowBlankFastaHeaders) {
             log('Blank fasta_header_name values enabled (all rows)', 'info');
         }
-        
-        const errorConfig = { enabled: addErrors, rate: addErrors ? parseInt(document.getElementById('errorRate').value) : 0, types: [] };
-        if (addErrors) {
-            if (document.getElementById('errorMissing').checked) errorConfig.types.push('missing');
-            if (document.getElementById('errorInvalidDate').checked) errorConfig.types.push('invalidDate');
-            if (document.getElementById('errorOutOfRange').checked) errorConfig.types.push('outOfRange');
-            if (document.getElementById('errorInvalidEnum').checked) errorConfig.types.push('invalidEnum');
-            if (document.getElementById('errorWrongType').checked) errorConfig.types.push('wrongType');
-            log(`Error injection enabled: ${errorConfig.rate}% of rows`, 'info');
+        if (cfg.errorConfig.enabled) {
+            log(`Error injection enabled: ${cfg.errorConfig.rate}% of rows`, 'info');
         }
-        
-        const tsvName = `${submissionName.replace(/\s+/g, '_').toLowerCase()}.tsv`;
-        
-        log('Loading JSON schema...');
-        const schemaResponse = await fetch(`/api/schema/${schemaFile}`);
-        const schema = await schemaResponse.json();
-        log('Schema loaded successfully', 'success');
-        
-        log(`Generating ${numRows} rows across ${fileCount} FASTA file(s)...`);
-        const schemaStem = schemaFile.replace(/\.json$/, '');
-        const data = generateDummyData(schema, numRows, submissionName, constraints, errorConfig, fileCount, allowBlankFastaHeaders, schemaStem);
-        log('Data generated successfully', 'success');
+        log('Loading JSON schema...', 'info');
+    }
+    try {
+        const schema = await loadSchemaCached(cfg.schemaFile);
+        if (runId !== generateRunId) return false; // a newer run won
+        const schemaStem = cfg.schemaFile.replace(/\.json$/, '');
+        const data = generateDummyData(schema, cfg.numRows, cfg.submissionName,
+            cfg.constraints, cfg.errorConfig, cfg.fileCount,
+            cfg.allowBlankFastaHeaders, schemaStem);
+        if (runId !== generateRunId) return false;
+        generatedRows = data;
+        generatedMeta = { tsvName: cfg.tsvName, zipName: cfg.zipName };
+        hasGenerated = true;
+        updateDownloadButton();
         if (window.showPreviewPanel) {
-            // immediate dashboard preview of the in-memory rows
-            const previewRows = data.map(row => {
-                const o = {};
-                for (const [k, v] of Object.entries(row)) {
-                    if (k.startsWith('_')) continue;
-                    o[k] = Array.isArray(v) ? v.join(', ')
-                        : (v === null || v === undefined ? '' : String(v));
-                }
-                return o;
-            });
-            showPreviewPanel(previewRows, tsvName);
+            showPreviewPanel(rowsToPreview(data), cfg.tsvName, { quiet: !fromUser });
         }
-        
-        log('Converting to TSV format...');
-        const tsvContent = dataToTSV(data);
-        
-        log('Creating ZIP archive...');
+        if (fromUser) {
+            log(`Schema loaded, generated ${data.length} rows across ${cfg.fileCount} FASTA file(s)`, 'success');
+            log('Preview below — tweak constraints to regenerate live, then Download ZIP', 'success');
+        } else {
+            log(`↻ Regenerated ${data.length} rows (live)`, 'info');
+        }
+        return true;
+    } catch (error) {
+        log(`✗ Error: ${error.message}`, 'error');
+        console.error(error);
+        return false;
+    } finally {
+        if (fromUser) {
+            generateBtn.disabled = false;
+            generateBtn.textContent = '⚡ Generate';
+        }
+    }
+}
+
+async function downloadZip() {
+    if (!generatedRows || !generatedMeta) {
+        log('Generate data first', 'error');
+        return;
+    }
+    const downloadBtn = document.getElementById('downloadBtn');
+    downloadBtn.disabled = true;
+    downloadBtn.textContent = 'Creating ZIP…';
+    try {
+        log('Packing TSV into ZIP...', 'info');
+        const tsvContent = dataToTSV(generatedRows);
         const zip = new JSZip();
-        zip.file(tsvName, tsvContent);
-        log(`Added ${tsvName} to archive`);
-        
-        // Group rows by FASTA file
-        log('Generating FASTA files...');
+        zip.file(generatedMeta.tsvName, tsvContent);
+        log('Generating FASTA files...', 'info');
         const fastaFileGroups = {};
-        for (const row of data) {
+        for (const row of generatedRows) {
             const fileName = row.fasta_file_name;
             if (fileName) {
-                if (!fastaFileGroups[fileName]) {
-                    fastaFileGroups[fileName] = [];
-                }
+                if (!fastaFileGroups[fileName]) fastaFileGroups[fileName] = [];
                 fastaFileGroups[fileName].push(row);
             }
         }
-        
-        // Generate each FASTA file
         for (const [fileName, rows] of Object.entries(fastaFileGroups)) {
             const fastaLines = [];
             for (const row of rows) {
-                // Add header line - use actual header if stored, otherwise use fasta_header_name field
                 const headerName = row._actualFastaHeader || row.fasta_header_name;
                 fastaLines.push(`>${headerName}`);
-                // Generate random DNA sequence (50-100KB per sequence, typical for genomic data)
                 const sequenceLength = Math.floor(Math.random() * (100000 - 50000 + 1)) + 50000;
                 const sequence = generateDNASequence(sequenceLength);
-                // Wrap at 70 characters per line (standard FASTA format)
                 for (let i = 0; i < sequence.length; i += 70) {
                     fastaLines.push(sequence.substring(i, i + 70));
                 }
             }
             zip.file(fileName, fastaLines.join('\n'));
-            log(`  Added ${fileName} (${rows.length} sequences)`);
         }
-        log(`Added ${Object.keys(fastaFileGroups).length} FASTA file(s) to archive`, 'success');
-        
-        log('Generating ZIP file...');
-        const blob = await zip.generateAsync({type: 'blob'});
-        
+        log(`Archive: ${generatedMeta.tsvName} + ${Object.keys(fastaFileGroups).length} FASTA file(s)`, 'info');
+        const blob = await zip.generateAsync({ type: 'blob' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = zipName;
+        a.download = generatedMeta.zipName;
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
         URL.revokeObjectURL(url);
-        
-        log(`✓ Successfully created ${zipName}`, 'success');
-        log(`Archive contains: 1 TSV file and ${Object.keys(fastaFileGroups).length} FASTA file(s)`, 'success');
+        log(`✓ Downloaded ${generatedMeta.zipName}`, 'success');
     } catch (error) {
         log(`✗ Error: ${error.message}`, 'error');
         console.error(error);
     } finally {
-        generateBtn.disabled = false;
-        generateBtn.textContent = 'Generate & Download';
+        downloadBtn.disabled = !generatedRows;
+        downloadBtn.textContent = '⬇ Download ZIP';
     }
+}
+
+// live regeneration: debounce every form change after the first Generate
+function scheduleRegen() {
+    if (!hasGenerated) return; // wait for an explicit Generate first
+    clearTimeout(autoRegenTimer);
+    autoRegenTimer = setTimeout(() => { generateData(false); }, 450);
+}
+window.scheduleRegen = scheduleRegen;
+
+document.getElementById('generatorForm').addEventListener('submit', async function(e) {
+    e.preventDefault();
+    await generateData(true);
 });
+document.getElementById('downloadBtn').addEventListener('click', downloadZip);
+document.getElementById('generatorForm').addEventListener('change', scheduleRegen);
+document.getElementById('generatorForm').addEventListener('input', scheduleRegen);
+// removing a constraint row is a click, not change/input — regen only for that
+document.getElementById('constraintRows').addEventListener('click', e => {
+    if (e.target.closest('.c-remove')) scheduleRegen();
+});
+

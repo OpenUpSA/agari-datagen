@@ -40,7 +40,9 @@ The configuration is in `netlify.toml`.
 3. Set the number of rows to generate
 4. Optionally add field constraints — pick a preset (outbreak, travel, single-country, recent, vaccination, pediatric) or add rows of field / operator / value dropdowns; dates support `= / ≤ / ≥ / between`, numbers `= / < / > / between` (repeat a field with = to pick randomly among values)
 5. Optionally enable validation error injection
-6. Click "Generate & Download"
+6. Click "⚡ Generate" — rows appear on the preview immediately; tweak any
+   constraint and the map/charts/table regenerate live (debounced). Click
+   "⬇ Download ZIP" when you are happy to get the TSV + FASTA archive.
 After generation the **Preview** panel opens right below the form — a
 dashboard-style view of the just-generated rows (no upload needed):
 

@@ -606,16 +606,15 @@ function initPreview() {
     if (tableFilter) tableFilter.addEventListener('input', renderTable);
 }
 
-// Called by the builder after a successful generation: one thing, previewed
-// immediately (no upload needed). Rows are the in-memory generator rows.
-window.showPreviewPanel = async function (rows, label) {
+// Called by the builder after generation: preview updates immediately.
+// quiet (live regen) keeps the user's current tab instead of yanking back.
+window.showPreviewPanel = async function (rows, label, opts = {}) {
     const panel = document.getElementById('previewPanel');
     if (!panel) return;
     await loadDataset(rows, label);
     panel.classList.remove('hidden');
-    activateTab('dash');
+    if (!opts.quiet) activateTab('dash');
     if (map) map.resize();
-    panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 };
 
 if (document.readyState === 'loading') {
