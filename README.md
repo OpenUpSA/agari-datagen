@@ -43,10 +43,11 @@ The configuration is in `netlify.toml`.
 6. Click "⚡ Generate" — rows appear on the preview immediately; tweak any
    constraint and the map/charts/table regenerate live (debounced). Click
    "⬇ Download ZIP" when you are happy to get the TSV + FASTA archive.
-After generation the **Preview** panel opens right below the form — a
-dashboard-style view of the just-generated rows (no upload needed):
+After generation the preview appears on the right — a dashboard-style view
+of the just-generated rows (no upload needed); the generator and its
+constraints/filters live on the left and are the only things in that column:
 
-- **Dashboard tab** — Africa map with donut markers per province (segments =
+- **Map tab** (default) — Africa map with donut markers per province (segments =
   the selected breakdown field), 12-month stats card, stacked-area timeline,
   clickable legend and a country→province location filter — mirroring the
   agari-frontend pathogen dashboard (same basemap geojsons, slim-copied into
