@@ -428,10 +428,7 @@ function activateTab(name) {
     dash.classList.toggle('hidden', name !== 'dash');
     tbl.classList.toggle('hidden', name !== 'table');
     if (name === 'dash' && map) map.resize(); // overlay show/hide doesn't resize, but be safe
-    if (name === 'table') {
-        renderTable();
-        tbl.scrollIntoView({ block: 'nearest' });
-    }
+    if (name === 'table') renderTable();
 }
 
 // --- map (stage S4): maplibre + local geojson basemap + donut markers -----
