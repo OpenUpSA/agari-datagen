@@ -427,8 +427,11 @@ function activateTab(name) {
         btn.classList.toggle('active', btn.dataset.tab === name));
     dash.classList.toggle('hidden', name !== 'dash');
     tbl.classList.toggle('hidden', name !== 'table');
-    if (name === 'dash' && map) map.resize(); // hidden container sizes to 0
-    if (name === 'table') renderTable();
+    if (name === 'dash' && map) map.resize(); // overlay show/hide doesn't resize, but be safe
+    if (name === 'table') {
+        renderTable();
+        tbl.scrollIntoView({ block: 'nearest' });
+    }
 }
 
 // --- map (stage S4): maplibre + local geojson basemap + donut markers -----
@@ -594,6 +597,7 @@ function initPreview() {
     });
 
     loadCentroids();
+    ensureMap(); // map is always visible in the new layout — init on load
 
     // preview panel tabs + row filter (stage S6)
     document.querySelectorAll('.ptab').forEach(btn =>
