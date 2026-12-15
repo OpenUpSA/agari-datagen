@@ -216,13 +216,14 @@ function humanLabel(field) {
 }
 
 function expandPattern(pattern, field, ctx) {
-    // tokens: {stem} {n} {nn} {nnn} {nnnn} {isolate_id} {label} {country}
+    // tokens: {stem} {n}{nn}{nnn}... (any run of n -> that many random digits)
+    //         {isolate_id} {label} {country}
     return pattern.replace(/\{(\w+)\}/g, (m, token) => {
         if (token === 'stem') return ctx.stem || 'data';
         if (token === 'label') return ctx.label || humanLabel(field);
         if (token === 'isolate_id') return ctx.isolate_id || '';
         if (token === 'country') return ctx.country || '';
-        const width = { n: 1, nn: 2, nnn: 3, nnnn: 4 }[token];
+        const width = /^n+$/.test(token) ? token.length : undefined;
         if (width !== undefined) {
             return String(Math.floor(Math.random() * Math.pow(10, width))).padStart(width, '0');
         }
