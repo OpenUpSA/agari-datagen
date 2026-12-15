@@ -267,8 +267,8 @@ def human_label(field):
 
 
 def expand_pattern(pattern, field, ctx):
-    """Expand textPatterns tokens: {stem} {n} {nn} {nnn} {nnnn}
-    {isolate_id} {label} {country}."""
+    """Expand textPatterns tokens: {stem} {n}{nn}{nnn}... (any run of n ->
+    that many random digits) {isolate_id} {label} {country}."""
     def repl(match):
         token = match.group(1)
         if token == 'stem':
@@ -279,7 +279,7 @@ def expand_pattern(pattern, field, ctx):
             return ctx.get('isolate_id', '')
         if token == 'country':
             return ctx.get('country', '')
-        width = {'n': 1, 'nn': 2, 'nnn': 3, 'nnnn': 4}.get(token)
+        width = len(token) if re.fullmatch(r'n+', token) else None
         if width is not None:
             return f"{random.randint(0, 10 ** width - 1):0{width}d}"
         return match.group(0)
