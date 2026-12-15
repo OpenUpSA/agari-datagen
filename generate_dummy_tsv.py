@@ -267,8 +267,8 @@ def human_label(field):
 
 
 def expand_pattern(pattern, field, ctx):
-    """Expand textPatterns tokens: {stem} {n} {nn} {nnn} {nnnn}
-    {isolate_id} {label} {country}."""
+    """Expand textPatterns tokens: {stem} {n}{nn}{nnn}... (any run of n ->
+    that many random digits) {isolate_id} {label} {country}."""
     def repl(match):
         token = match.group(1)
         if token == 'stem':
@@ -279,7 +279,7 @@ def expand_pattern(pattern, field, ctx):
             return ctx.get('isolate_id', '')
         if token == 'country':
             return ctx.get('country', '')
-        width = {'n': 1, 'nn': 2, 'nnn': 3, 'nnnn': 4}.get(token)
+        width = len(token) if re.fullmatch(r'n+', token) else None
         if width is not None:
             return f"{random.randint(0, 10 ** width - 1):0{width}d}"
         return match.group(0)
@@ -378,8 +378,11 @@ def generate_dummy_value(field, prop_details, plan=None, realism=None, ctx=None,
     if prop_type == 'array':
         items = prop_details.get('items', {}) or {}
         if items.get('enum'):
-            k = random.randint(1, min(3, len(items['enum'])))
-            return random.sample(items['enum'], k)
+            # Some schemas list a value twice; the platform rejects a list
+            # that repeats one, so sample from the distinct values.
+            options = list(dict.fromkeys(items['enum']))
+            k = random.randint(1, min(3, len(options)))
+            return random.sample(options, k)
         return [pick_text(field, realism, ctx) for _ in range(random.randint(1, 3))]
 
     if prop_type == 'string':
@@ -553,11 +556,22 @@ def plan_rows(num_rows, schema, realism, cities, country_provinces_map, stem):
         )
 
     isolate_counter = {'n': 0}
+    used_isolate_ids = set()
 
     def new_isolate_id():
+        """A fresh id: the platform rejects a TSV that repeats one. Random
+        draws are retried, and once the pattern's number space is crowded
+        the row counter is appended."""
         isolate_counter['n'] += 1
         template = (patterns.get('byField') or {}).get('isolate_id', '{stem}-{nnnn}')
-        return expand_pattern(template, 'isolate_id', {'stem': stem})
+        for _ in range(50):
+            candidate = expand_pattern(template, 'isolate_id', {'stem': stem})
+            if candidate not in used_isolate_ids:
+                break
+        else:
+            candidate = f"{candidate}-{isolate_counter['n']}"
+        used_isolate_ids.add(candidate)
+        return candidate
 
     def make_profile(kind):
         """Shared attributes of one outbreak cluster (or one sporadic row)."""

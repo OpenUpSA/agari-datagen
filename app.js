@@ -216,13 +216,14 @@ function humanLabel(field) {
 }
 
 function expandPattern(pattern, field, ctx) {
-    // tokens: {stem} {n} {nn} {nnn} {nnnn} {isolate_id} {label} {country}
+    // tokens: {stem} {n}{nn}{nnn}... (any run of n -> that many random digits)
+    //         {isolate_id} {label} {country}
     return pattern.replace(/\{(\w+)\}/g, (m, token) => {
         if (token === 'stem') return ctx.stem || 'data';
         if (token === 'label') return ctx.label || humanLabel(field);
         if (token === 'isolate_id') return ctx.isolate_id || '';
         if (token === 'country') return ctx.country || '';
-        const width = { n: 1, nn: 2, nnn: 3, nnnn: 4 }[token];
+        const width = /^n+$/.test(token) ? token.length : undefined;
         if (width !== undefined) {
             return String(Math.floor(Math.random() * Math.pow(10, width))).padStart(width, '0');
         }
@@ -348,8 +349,11 @@ function generateDummyValue(field, propDetails, plan = {}, constraint = null, fo
     if (propType === 'array') {
         const items = propDetails.items || {};
         if (items.enum) {
-            const shuffled = [...items.enum].sort(() => 0.5 - Math.random());
-            return shuffled.slice(0, randInt(1, Math.min(3, items.enum.length)));
+            // Some schemas list a value twice; the platform rejects a list
+            // that repeats one, so pick from the distinct values.
+            const options = [...new Set(items.enum)];
+            const shuffled = options.sort(() => 0.5 - Math.random());
+            return shuffled.slice(0, randInt(1, Math.min(3, options.length)));
         }
         const count = randInt(1, 3);
         return Array.from({ length: count }, () => pickText(field, ctx));
@@ -768,10 +772,20 @@ function planRows(numRows, schema, stem, hierarchyMap, constraints = {}) {
     }
 
     let isolateCounter = 0;
+    const usedIsolateIds = new Set();
     function newIsolateId() {
+        // A fresh id: the platform rejects a TSV that repeats one. Random
+        // draws are retried; once the number space is crowded the row
+        // counter is appended.
         isolateCounter += 1;
         const template = (patterns.byField || {}).isolate_id || '{stem}-{nnnn}';
-        return expandPattern(template, 'isolate_id', { stem });
+        let candidate = expandPattern(template, 'isolate_id', { stem });
+        for (let attempt = 1; usedIsolateIds.has(candidate) && attempt < 50; attempt += 1) {
+            candidate = expandPattern(template, 'isolate_id', { stem });
+        }
+        if (usedIsolateIds.has(candidate)) candidate = `${candidate}-${isolateCounter}`;
+        usedIsolateIds.add(candidate);
+        return candidate;
     }
 
     function makeProfile(kind) {

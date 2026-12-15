@@ -151,6 +151,26 @@ def test_no_generator_noise():
                     f'row {i} field {field}: suspicious free text {value!r}')
 
 
+def test_isolate_ids_are_unique():
+    """The platform rejects a TSV that repeats an isolate_id (UAT SUBM-05);
+    with a 4-digit pattern, 2,000 rows would collide dozens of times."""
+    for stem in ('cholera', 'mpox'):
+        _, rows = _generate(stem, seed=7, rows=2000)
+        ids = [row['isolate_id'] for row in rows]
+        assert len(set(ids)) == len(ids), Counter(ids).most_common(3)
+
+
+def test_multi_value_fields_never_repeat_a_value():
+    """Some schema enums list a value twice (cholera's dfrA1); a generated
+    list must still hold distinct values, or the platform rejects the row."""
+    for stem in ('cholera', 'klebsiella', 'sarscov'):
+        _, rows = _generate(stem, seed=3, rows=1000)
+        for row in rows:
+            for field, value in row.items():
+                if isinstance(value, list):
+                    assert len(value) == len(set(value)), (stem, field, value)
+
+
 if __name__ == '__main__':
     failures = 0
     for name in sorted(globals()):
